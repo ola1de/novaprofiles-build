@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- External-Shizuku fallback only: request (never define) the
+         permission owned by the separate Shizuku app. NovaProfiles'
+         embedded engine uses com.ola1de.novaprofiles.permission.API_V23. -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <application tools:ignore="AllowBackup,GoogleAppIndexingWarning">

@@ -27,8 +27,10 @@ subprojects { subproject ->
     }
 }
 
-// NovaProfiles v0.6: fixed version (installs over v0.5, versionCode 5).
+// NovaProfiles v0.6.1: installs over v0.5 (versionCode 5). v0.6.0 failed
+// to install beside external Shizuku (duplicate permission definitions);
+// all defined permissions renamed to com.ola1de.novaprofiles.permission.*.
 ext {
-    versionCode = 6
-    versionName = "0.6.0"
+    versionCode = 7
+    versionName = "0.6.1"
 }
