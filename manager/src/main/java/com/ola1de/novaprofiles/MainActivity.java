@@ -1,0 +1,2013 @@
+package com.ola1de.novaprofiles;
+
+import moe.shizuku.manager.R;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
+import android.graphics.drawable.Icon;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+
+/**
+ * NovaProfiles v0.6 — SELF-CONTAINED one-click (user brief 22 Dec 2026:
+ * everything in our app, no separate Shizuku install; tap, allow, set up).
+ * The Shizuku-class engine (thedjchi fork, Apache-2.0) is embedded in
+ * this APK and NovaProfiles is its manager. First run: one friendly
+ * setup card -> wireless-debugging pairing (the permission Android
+ * requires, code typed only on the phone) -> engine starts, permission
+ * self-granted, profiles appear. After reboot: one tap Start (pairing
+ * retained). An already-running external Shizuku that granted us keeps
+ * working as fallback. Home stays profiles only: tap card, phone
+ * switches. Probe/creation/guide/about under More.
+ *
+ * Proven on the A56: user 11 "NovaTest" (DEMO full user) created and
+ * switched into successfully. Only Owner (0) and demo profiles
+ * discovered via `pm list users` are ever switched to; 10/95/151 are
+ * hard-protected. Storage is never a gate.
+ */
+public class MainActivity extends Activity {
+
+    static final String EXTRA_TOGGLE = "com.ola1de.novaprofiles.TOGGLE";
+
+    private static final String BTC = "bc1qylg5s8eta989ltn6ggyvrqfk0ptjztv3h5q3ty";
+    private static final int[] AVATAR_COLORS = {
+            0xFF5B2EE5, 0xFF0E7490, 0xFFB54708, 0xFF12805C,
+            0xFFB42318, 0xFF175CD3, 0xFF93370D, 0xFF363F72
+    };
+
+    private static final int PAGE_HOME = 0;
+    private static final int PAGE_MORE = 1;
+    private static final int PAGE_CREATE = 2;
+    private static final int PAGE_PROBE = 3;
+    private static final int PAGE_GUIDE = 4;
+    private static final int PAGE_ABOUT = 5;
+    private static final int PAGE_GUARD = 6;
+    private static final int PAGE_LOCK = 7;
+    private static final int PAGE_HIDE = 8;
+    private static final int PAGE_CLONE = 9;
+
+    private static final String ETH_BNB =
+            "0x158Fe4B4e1d0F456586fcFE4D2F1a7e64aF50185";
+
+    private Ui ui;
+    private Probe probe;
+    private LinearLayout content;
+    private int page = PAGE_HOME;
+
+    private List<ProfileSwitcher.Profile> profiles;
+    private boolean discovering;
+    private boolean busy;               // switching / creating / removing
+    private String busyText = "";
+    private String errorText;           // plain words, home error card
+    private ProfileSwitcher.Profile errorRetryTarget;
+
+    // Pending action waiting on Shizuku start / permission grant.
+    private Runnable pendingAction;
+    private boolean awaitingPermission;
+    private long awaitingSince;
+
+    // App Guard state.
+    private List<AppGuard.GuardApp> guardApps;
+    private boolean guardScanning;
+    private final StringBuilder guardLog = new StringBuilder();
+
+    // Lock/Hide/Clone state.
+    private java.util.List<Apps.Entry> pickerApps;
+    private String pickerQuery = "";
+    private final StringBuilder hideLog = new StringBuilder();
+    private final StringBuilder cloneLog = new StringBuilder();
+    private java.util.Set<String> clonedPkgs;
+    private int cloneSpaceId = -2;
+
+    // Probe page state.
+    private List<ShellProbe.Result> shellResults;
+    private String shellInterpretation;
+    private boolean shellRunning;
+    private TextView shellStatus;
+
+    private final ShizukuClient.Listener shizukuListener = () -> {
+        if (awaitingPermission && ShizukuClient.checkSelfPermission()) {
+            awaitingPermission = false;
+            Runnable r = pendingAction;
+            pendingAction = null;
+            if (r != null) r.run();
+            return;
+        }
+        if (!busy && !awaitingPermission) {
+            if (page == PAGE_HOME) {
+                refreshProfilesAsync();
+                showPage(PAGE_HOME);
+            } else if (page == PAGE_PROBE || page == PAGE_CREATE) {
+                showPage(page);
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ui = new Ui(this);
+        probe = new Probe(this);
+        profiles = ProfileSwitcher.knownProfiles(this);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(ui.bg);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(Ui.dp(this, 20), Ui.dp(this, 28),
+                Ui.dp(this, 20), Ui.dp(this, 28));
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+
+        ShizukuClient.addListener(shizukuListener);
+        showPage(PAGE_HOME);
+        refreshProfilesAsync();
+        handleToggleIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleToggleIntent(intent);
+    }
+
+    @Override
+    protected void onDestroy() {
+        ShizukuClient.removeListener(shizukuListener);
+        super.onDestroy();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (busy) return;
+        if (awaitingPermission) {
+            if (ShizukuClient.checkSelfPermission()) {
+                awaitingPermission = false;
+                Runnable r = pendingAction;
+                pendingAction = null;
+                if (r != null) r.run();
+            } else if (System.currentTimeMillis() - awaitingSince > 1200) {
+                // Back from Shizuku's dialog without a grant.
+                awaitingPermission = false;
+                pendingAction = null;
+                showError("Shizuku permission wasn't granted, so nothing "
+                        + "switched. Tap the profile to try again.", null);
+            }
+            return;
+        }
+        if (pendingAction != null && ShizukuClient.pingBinder()) {
+            // Returned from starting Shizuku: continue automatically.
+            Runnable r = pendingAction;
+            pendingAction = null;
+            r.run();
+            return;
+        }
+        if (page == PAGE_HOME) {
+            profiles = ProfileSwitcher.knownProfiles(this);
+            showPage(PAGE_HOME);
+            refreshProfilesAsync();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (page == PAGE_HOME) {
+            super.onBackPressed();
+        } else if (page == PAGE_MORE) {
+            showPage(PAGE_HOME);
+        } else {
+            showPage(PAGE_MORE);
+        }
+    }
+
+    private void handleToggleIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra(EXTRA_TOGGLE, false)) {
+            intent.removeExtra(EXTRA_TOGGLE);
+            toggleProfile();
+        }
+    }
+
+    // ---------- navigation ----------
+
+    private void showPage(int p) {
+        page = p;
+        content.removeAllViews();
+        switch (p) {
+            case PAGE_MORE: pageMore(); break;
+            case PAGE_CREATE: pageCreate(); break;
+            case PAGE_PROBE: pageProbe(); break;
+            case PAGE_GUIDE: pageGuide(); break;
+            case PAGE_ABOUT: pageAbout(); break;
+            case PAGE_GUARD: pageGuard(); break;
+            case PAGE_LOCK: pageLock(); break;
+            case PAGE_HIDE: pageHide(); break;
+            case PAGE_CLONE: pageClone(); break;
+            default: pageHome(); break;
+        }
+        for (int i = 0; i < content.getChildCount(); i++) {
+            Ui.enter(content.getChildAt(i), i);
+        }
+    }
+
+    private void header(String big, String sub, boolean showMore) {
+        LinearLayout row = Ui.row(this);
+        TextView t = ui.text(this, big, 34, ui.ink, true);
+        row.addView(t, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (showMore) {
+            View more = ui.icon(this, R.drawable.ic_more, ui.muted, 30);
+            more.setContentDescription("More");
+            more.setClickable(true);
+            more.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
+                    Ui.dp(this, 8), Ui.dp(this, 8));
+            Ui.pressScale(more);
+            more.setOnClickListener(v -> showPage(PAGE_MORE));
+            row.addView(more);
+        } else if (page != PAGE_HOME) {
+            TextView back = ui.pill(this, "‹  Back", false);
+            back.setOnClickListener(v -> onBackPressed());
+            row.addView(back);
+        }
+        content.addView(row);
+        if (sub != null && !sub.isEmpty()) {
+            content.addView(ui.text(this, sub, 15, ui.muted, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 4, this));
+        }
+    }
+
+    private LinearLayout addCard(int topDp) {
+        LinearLayout card = ui.card(this);
+        content.addView(card, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, topDp, this));
+        return card;
+    }
+
+    private TextView avatar(String name, int color, float sizeDp) {
+        TextView t = ui.text(this,
+                name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase(),
+                sizeDp * 0.42f, 0xFFFFFFFF, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(ui.round(color, 999, this));
+        t.setLayoutParams(new LinearLayout.LayoutParams(
+                Ui.dp(this, sizeDp), Ui.dp(this, sizeDp)));
+        return t;
+    }
+
+    private int colorFor(ProfileSwitcher.Profile p) {
+        if (p.id == 0) return AVATAR_COLORS[0];
+        return AVATAR_COLORS[1 + (Math.abs(p.id) % (AVATAR_COLORS.length - 1))];
+    }
+
+    private void copyText(String label, String text, String toast) {
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, text));
+            Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private SharedPreferences prefs() {
+        return ProfileSwitcher.prefs(this);
+    }
+
+    // ---------- HOME: profiles only, tap to switch ----------
+
+    private void pageHome() {
+        int me = ProfileSwitcher.currentUserId();
+        header("Profiles", "Tap a profile to switch to it.", true);
+
+        if (busy) {
+            LinearLayout card = addCard(28);
+            card.setGravity(Gravity.CENTER_HORIZONTAL);
+            ProgressBar spinner = new ProgressBar(this);
+            card.addView(spinner);
+            TextView t = ui.text(this, busyText, 19, ui.ink, true);
+            t.setGravity(Gravity.CENTER);
+            card.addView(t, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 16, this));
+            TextView s = ui.text(this, "One moment…", 14, ui.muted, false);
+            s.setGravity(Gravity.CENTER);
+            card.addView(s, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+            return;
+        }
+
+        if (errorText != null) {
+            LinearLayout card = addCard(20);
+            LinearLayout r = Ui.row(this);
+            r.addView(ui.icon(this, R.drawable.ic_warn, ui.amber, 24));
+            r.addView(ui.text(this, "  " + errorText, 15, ui.ink, false),
+                    new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            card.addView(r);
+            card.addView(ui.text(this,
+                    "If you're ever stuck in a profile, restart the phone — "
+                            + "it always comes back to Owner.",
+                    13, ui.muted, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+            TextView retry = ui.pill(this, "Try again", true);
+            final ProfileSwitcher.Profile target = errorRetryTarget;
+            retry.setOnClickListener(v -> {
+                errorText = null;
+                errorRetryTarget = null;
+                if (target != null) switchTo(target);
+                else toggleProfile();
+            });
+            card.addView(retry, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+        }
+
+        boolean engineRunning = ShizukuClient.pingBinder()
+                && ShizukuClient.checkSelfPermission();
+        if (!engineRunning) {
+            boolean paired = EngineSetup.isPaired();
+            LinearLayout card = addCard(20);
+            card.addView(ui.text(this, paired
+                    ? "Built-in engine is off (it stops when the phone "
+                            + "restarts). One tap starts it — no pairing "
+                            + "needed again."
+                    : "One-time setup: NovaProfiles has its own built-in "
+                            + "engine — no separate Shizuku app needed. "
+                            + "Tap Set up, allow the pairing Android asks "
+                            + "for, and switching is ready.", 15, ui.ink, false));
+            TextView start = ui.pill(this,
+                    paired ? "Start engine" : "Set up engine", true);
+            start.setOnClickListener(v -> {
+                if (paired) startEngineThen(null);
+                else showSetupDialog(null);
+            });
+            card.addView(start, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+        }
+
+        for (ProfileSwitcher.Profile p : profiles) {
+            profileCard(p, me);
+        }
+
+        if (profiles.size() < 2) {
+            LinearLayout card = addCard(16);
+            card.addView(ui.text(this, "Only Owner so far.", 16, ui.ink, true));
+            card.addView(ui.text(this,
+                    "Create a second profile under More → Create profile. "
+                            + "It gets its own home screen, apps and files.",
+                    14, ui.muted, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+        }
+        coffeeFooter();
+    }
+
+    private void coffeeFooter() {
+        LinearLayout card = addCard(20);
+        CoffeeTipView coffee = new CoffeeTipView(this, true);
+        coffee.setOnCoinTap(this::copyCoin);
+        card.addView(coffee, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView line = ui.text(this,
+                "For Coffee (BTC): " + BTC, 11, ui.muted, false);
+        line.setGravity(Gravity.CENTER);
+        line.setTextIsSelectable(true);
+        line.setOnClickListener(v -> copyCoin("BTC"));
+        line.setOnLongClickListener(v -> { copyCoin("BTC"); return true; });
+        card.addView(line, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 4, this));
+    }
+
+    private void copyCoin(String coin) {
+        String addr = "BTC".equals(coin) ? BTC : ETH_BNB;
+        copyText(coin + " address", addr, coin + " address copied");
+    }
+
+    private void profileCard(ProfileSwitcher.Profile p, int me) {
+        boolean here = p.id == me;
+        String name = ProfileSwitcher.displayName(this, p);
+        LinearLayout card = addCard(16);
+        card.setPadding(Ui.dp(this, 22), Ui.dp(this, 22),
+                Ui.dp(this, 22), Ui.dp(this, 22));
+        if (here) card.setBackground(ui.round(ui.blueSoft, 26, this));
+        LinearLayout row = Ui.row(this);
+        row.addView(avatar(name, colorFor(p), 72));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.dp(this, 18), 0, 0, 0);
+        texts.addView(ui.text(this, name, 24, ui.ink, true));
+        texts.addView(ui.text(this, p.id == 0
+                ? "Your main phone"
+                : "Separate phone · user " + p.id, 14, ui.muted, false));
+        if (here) {
+            LinearLayout badgeRow = Ui.row(this);
+            badgeRow.addView(ui.badge(this, "You are here", ui.green, ui.greenSoft));
+            texts.addView(badgeRow, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+        } else {
+            texts.addView(ui.text(this, "Tap to switch  ›", 14, ui.blue, true),
+                    Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (me == 0) {
+            View edit = ui.icon(this, R.drawable.ic_edit, ui.muted, 22);
+            edit.setContentDescription("Rename " + name);
+            edit.setClickable(true);
+            edit.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
+                    Ui.dp(this, 8), Ui.dp(this, 8));
+            edit.setOnClickListener(v -> renameDialog(p));
+            row.addView(edit);
+        }
+        card.addView(row);
+        if (!here) {
+            card.setClickable(true);
+            Ui.pressScale(card);
+            card.setOnClickListener(v -> switchTo(p));
+        }
+    }
+
+    private void renameDialog(ProfileSwitcher.Profile p) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 22), Ui.dp(this, 8),
+                Ui.dp(this, 22), Ui.dp(this, 4));
+        final EditText field = new EditText(this);
+        field.setText(ProfileSwitcher.displayName(this, p));
+        field.setSingleLine(true);
+        field.setHint(p.systemName);
+        box.addView(field);
+        box.addView(ui.text(this,
+                "Shown in NovaProfiles on Owner. Leave empty to use the "
+                        + "profile's own name (" + p.systemName + ").",
+                13, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        new AlertDialog.Builder(this)
+                .setTitle("Rename profile")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    ProfileSwitcher.rename(this, p.id,
+                            field.getText().toString());
+                    showPage(PAGE_HOME);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    // ---------- switching flow (automatic) ----------
+
+    private void toggleProfile() {
+        if (busy) return;
+        ProfileSwitcher.Profile target =
+                ProfileSwitcher.toggleTarget(this, profiles);
+        if (target != null) {
+            switchTo(target);
+            return;
+        }
+        // No known demo profile: discover first, then toggle.
+        ensureShizuku(() -> {
+            setBusy("Finding your profiles…");
+            new Thread(() -> {
+                List<ProfileSwitcher.Profile> found =
+                        ProfileSwitcher.discover(this);
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (found != null) profiles = found;
+                    ProfileSwitcher.Profile t =
+                            ProfileSwitcher.toggleTarget(this, profiles);
+                    if (t == null) {
+                        showError("No second profile yet. Create one under "
+                                + "More → Create profile.", null);
+                    } else {
+                        switchTo(t);
+                    }
+                });
+            }).start();
+        });
+    }
+
+    private void switchTo(ProfileSwitcher.Profile target) {
+        if (busy || target == null) return;
+        if (target.id == ProfileSwitcher.currentUserId()) return;
+        errorText = null;
+        errorRetryTarget = null;
+        String name = ProfileSwitcher.displayName(this, target);
+        ensureShizuku(() -> {
+            setBusy("Switching to " + name + "…");
+            new Thread(() -> {
+                // Refresh the real list first so we only ever switch to a
+                // demo profile that actually exists (or Owner).
+                ProfileSwitcher.Profile real = target;
+                List<ProfileSwitcher.Profile> found =
+                        ProfileSwitcher.discover(this);
+                if (found != null) {
+                    profiles = found;
+                    ProfileSwitcher.Profile f =
+                            ProfileSwitcher.find(found, target.id);
+                    if (f == null) {
+                        runOnUiThread(() -> {
+                            busy = false;
+                            showError(name + " no longer exists on this "
+                                    + "phone.", null);
+                        });
+                        return;
+                    }
+                    real = f;
+                }
+                String error = ProfileSwitcher.switchNow(this, real);
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (error != null) {
+                        showError(error, target);
+                    } else if (page == PAGE_HOME) {
+                        // Switch command succeeded; the other profile is
+                        // taking over the screen. If we are somehow still
+                        // visible, show home as-is.
+                        showPage(PAGE_HOME);
+                    }
+                });
+            }).start();
+        });
+    }
+
+    /**
+     * Make sure Shizuku is running + granted, then run the action.
+     * Not running → open Shizuku, action continues on return.
+     * Not granted → request permission, action runs after grant.
+     */
+    private void ensureShizuku(Runnable action) {
+        if (!ShizukuClient.pingBinder()) {
+            // Built-in engine: start it (pairing retained) or run the
+            // one-time setup, then continue the action automatically.
+            if (EngineSetup.isPaired()) startEngineThen(action);
+            else showSetupDialog(action);
+            return;
+        }
+        if (!ShizukuClient.checkSelfPermission()) {
+            pendingAction = () -> ensureShizuku(action);
+            awaitingPermission = true;
+            awaitingSince = System.currentTimeMillis();
+            if (!ShizukuClient.requestPermission(2001)) {
+                awaitingPermission = false;
+                pendingAction = null;
+                showError("Couldn't ask the engine for permission. "
+                        + "Tap Start engine and try again.", null);
+            }
+            return;
+        }
+        action.run();
+    }
+
+    private void setBusy(String text) {
+        busy = true;
+        busyText = text;
+        if (page != PAGE_HOME) page = PAGE_HOME;
+        showPage(PAGE_HOME);
+    }
+
+    private void showError(String message, ProfileSwitcher.Profile retryTarget) {
+        errorText = message;
+        errorRetryTarget = retryTarget;
+        showPage(PAGE_HOME);
+    }
+
+    private void refreshProfilesAsync() {
+        if (discovering || busy) return;
+        if (!ShizukuClient.pingBinder()
+                || !ShizukuClient.checkSelfPermission()) return;
+        discovering = true;
+        new Thread(() -> {
+            List<ProfileSwitcher.Profile> found =
+                    ProfileSwitcher.discover(this);
+            runOnUiThread(() -> {
+                discovering = false;
+                if (found != null && !busy) {
+                    profiles = found;
+                    if (page == PAGE_HOME) showPage(PAGE_HOME);
+                    else if (page == PAGE_CREATE) showPage(PAGE_CREATE);
+                }
+            });
+        }).start();
+    }
+
+    /** Start built-in engine, then run action (or refresh home). */
+    private void startEngineThen(Runnable action) {
+        setBusy("Starting engine…");
+        EngineSetup.startEngine(this, new EngineSetup.Callback() {
+            @Override public void onProgress(String message) {
+                busyText = message;
+                if (page == PAGE_HOME) showPage(PAGE_HOME);
+            }
+            @Override public void onDone(boolean success, String message) {
+                busy = false;
+                if (success) {
+                    Toast.makeText(MainActivity.this, message,
+                            Toast.LENGTH_SHORT).show();
+                    refreshProfilesAsync();
+                    if (action != null) ensureShizuku(action);
+                    else showPage(PAGE_HOME);
+                } else {
+                    showError(message, null);
+                }
+            }
+        });
+    }
+
+    /** One-time pairing dialog: code typed only on this phone. */
+    private void showSetupDialog(Runnable action) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(ui.text(this,
+                "Android requires one permission before NovaProfiles' "
+                        + "built-in engine can switch profiles: pairing "
+                        + "with Wireless debugging. It takes under a "
+                        + "minute and is remembered.\n\n"
+                        + "1. Tap “Open Wireless debugging” below and turn "
+                        + "it on (Developer options must be on).\n"
+                        + "2. Tap “Pair device with pairing code” there — "
+                        + "a 6-digit code appears.\n"
+                        + "3. Come back here, type the code, tap Pair & "
+                        + "start. The engine starts by itself.",
+                14, ui.muted, false));
+        final EditText code = new EditText(this);
+        code.setHint("6-digit pairing code");
+        code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        box.addView(code, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+        new AlertDialog.Builder(this)
+                .setTitle("Set up built-in engine")
+                .setView(box)
+                .setPositiveButton("Pair & start", (d, w) -> {
+                    String c = code.getText().toString().trim();
+                    if (c.length() < 6) {
+                        Toast.makeText(this,
+                                "Type the 6-digit code from Wireless "
+                                        + "debugging first.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    setBusy("Pairing…");
+                    EngineSetup.pairWithCode(this, c,
+                            new EngineSetup.Callback() {
+                        @Override public void onProgress(String message) {
+                            busyText = message;
+                            if (page == PAGE_HOME) showPage(PAGE_HOME);
+                        }
+                        @Override public void onDone(boolean success,
+                                String message) {
+                            busy = false;
+                            if (success) {
+                                Toast.makeText(MainActivity.this, message,
+                                        Toast.LENGTH_SHORT).show();
+                                refreshProfilesAsync();
+                                if (action != null) ensureShizuku(action);
+                                else showPage(PAGE_HOME);
+                            } else {
+                                showError(message, null);
+                            }
+                        }
+                    });
+                })
+                .setNeutralButton("Open Wireless debugging", (d, w) -> {
+                    EngineSetup.openWirelessDebugging(this);
+                    Toast.makeText(this,
+                            "Turn on Wireless debugging, tap “Pair device "
+                                    + "with pairing code”, note the code, "
+                                    + "then come back and tap Set up engine.",
+                            Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("Use notification instead", (d, w) -> {
+                    if (android.os.Build.VERSION.SDK_INT >= 33
+                            && checkSelfPermission(
+                                    "android.permission.POST_NOTIFICATIONS")
+                                    != android.content.pm.PackageManager
+                                            .PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{
+                                "android.permission.POST_NOTIFICATIONS"}, 3001);
+                    }
+                    EngineSetup.startPairingNotification(this);
+                    EngineSetup.openWirelessDebugging(this);
+                    Toast.makeText(this,
+                            "In Wireless debugging tap “Pair device with "
+                                    + "pairing code”, then type the code "
+                                    + "into the NovaProfiles notification.",
+                            Toast.LENGTH_LONG).show();
+                })
+                .show();
+    }
+
+    private void openShizuku() {
+        Intent i = getPackageManager()
+                .getLaunchIntentForPackage(Probe.SHIZUKU_PKG);
+        if (i != null) startActivity(i);
+        else Toast.makeText(this, "Shizuku is not installed yet",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    // ---------- MORE ----------
+
+    private void pageMore() {
+        header("More", "Everything else lives here. Home stays one tap.", false);
+        boolean engineOk = ShizukuClient.pingBinder()
+                && ShizukuClient.checkSelfPermission();
+        menuRow(R.drawable.ic_shield, "Built-in engine",
+                engineOk
+                        ? (EngineSetup.isBuiltInRunning()
+                                ? "Running — built into NovaProfiles, no "
+                                        + "separate Shizuku needed"
+                                : "Running via external Shizuku — tap to "
+                                        + "set up the built-in engine instead")
+                        : (EngineSetup.isPaired()
+                                ? "Paired — tap to start (one tap after "
+                                        + "every restart)"
+                                : "Not set up yet — tap to pair once"),
+                () -> {
+                    if (EngineSetup.isPaired() && !engineOk) {
+                        startEngineThen(null);
+                    } else if (!EngineSetup.isPaired()) {
+                        showSetupDialog(null);
+                    } else {
+                        Toast.makeText(this,
+                                "Engine is running. Switching is ready.",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+        menuRow(R.drawable.ic_shield, "App Guard",
+                "Find hidden device-admin apps that won't uninstall, "
+                        + "and remove them",
+                () -> showPage(PAGE_GUARD));
+        menuRow(R.drawable.ic_shield, "App Lock",
+                "Fingerprint/PIN gate for apps you choose",
+                () -> showPage(PAGE_LOCK));
+        menuRow(R.drawable.ic_shield, "Hide Apps",
+                "Hide apps from the launcher, restore any time",
+                () -> showPage(PAGE_HIDE));
+        menuRow(R.drawable.ic_people, "Clone Apps",
+                "Second copies that open instantly — no profile switch",
+                () -> showPage(PAGE_CLONE));
+        menuRow(R.drawable.ic_plus, "Create profile",
+                "Add another separate profile, or remove one",
+                () -> showPage(PAGE_CREATE));
+        menuRow(R.drawable.ic_swap, "Pin “Switch profile” shortcut",
+                "One home-screen icon that toggles profiles",
+                this::pinSwitchShortcut);
+        menuRow(R.drawable.ic_tile, "Quick Settings tile",
+                "Swipe down twice → pencil/edit → drag “Switch profile” "
+                        + "into your tiles. Tapping it switches directly.",
+                null);
+        menuRow(R.drawable.ic_probe, "Probe & diagnostics",
+                "Device checks and Shizuku shell diagnostics",
+                () -> showPage(PAGE_PROBE));
+        menuRow(R.drawable.ic_guide, "Guide",
+                "How switching works, in plain words",
+                () -> showPage(PAGE_GUIDE));
+        menuRow(R.drawable.ic_info, "About",
+                "Version, credits and coffee",
+                () -> showPage(PAGE_ABOUT));
+    }
+
+    private void menuRow(int icon, String title, String sub, Runnable action) {
+        LinearLayout card = addCard(12);
+        LinearLayout row = Ui.row(this);
+        row.addView(ui.icon(this, icon, ui.blue, 28));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.dp(this, 16), 0, 0, 0);
+        texts.addView(ui.text(this, title, 17, ui.ink, true));
+        texts.addView(ui.text(this, sub, 13, ui.muted, false));
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (action != null) {
+            row.addView(ui.text(this, "›", 24, ui.muted, false));
+            card.setClickable(true);
+            Ui.pressScale(card);
+            card.setOnClickListener(v -> action.run());
+        }
+        card.addView(row);
+    }
+
+    private void pinSwitchShortcut() {
+        try {
+            ShortcutManager sm = getSystemService(ShortcutManager.class);
+            if (sm == null || !sm.isRequestPinShortcutSupported()) {
+                Toast.makeText(this,
+                        "Home screen doesn't support pinning here",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.setAction(Intent.ACTION_VIEW);
+            intent.putExtra(EXTRA_TOGGLE, true);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            ShortcutInfo info = new ShortcutInfo.Builder(this, "switch-profile")
+                    .setShortLabel("Switch profile")
+                    .setLongLabel("Switch profile")
+                    .setIcon(Icon.createWithResource(this, R.drawable.ic_swap))
+                    .setIntent(intent)
+                    .build();
+            sm.requestPinShortcut(info, null);
+        } catch (Exception e) {
+            Toast.makeText(this, "Couldn't pin shortcut",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ---------- CREATE / REMOVE (under More) ----------
+
+    private void pageCreate() {
+        int me = ProfileSwitcher.currentUserId();
+        header("Create profile",
+                "A new profile is a whole separate phone: own home screen, "
+                        + "apps, accounts and files. This phone allows up "
+                        + "to 3.", false);
+
+        int demoCount = 0;
+        for (ProfileSwitcher.Profile p : profiles) if (p.isDemo()) demoCount++;
+
+        LinearLayout card = addCard(20);
+        card.addView(ui.text(this, "New profile name", 16, ui.ink, true));
+        final EditText nameField = new EditText(this);
+        nameField.setHint("e.g. Work");
+        nameField.setSingleLine(true);
+        card.addView(nameField, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        TextView create = ui.pill(this, busy ? "Working…" : "Create profile", true);
+        boolean canCreate = me == 0 && !busy && demoCount < 3;
+        if (!canCreate) {
+            create.setAlpha(0.45f);
+            create.setClickable(false);
+        } else {
+            create.setOnClickListener(v ->
+                    createProfile(nameField.getText().toString()));
+        }
+        card.addView(create, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+        card.addView(ui.text(this, me != 0
+                ? "Go back to Owner first — profiles are created from there."
+                : demoCount >= 3
+                        ? "You already have 3 profiles — that's this phone's limit."
+                        : "Created automatically, with NovaProfiles + Shizuku "
+                                + "installed inside so you can always switch back.",
+                13, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+
+        TextView head = ui.text(this, "Your profiles", 17, ui.ink, true);
+        content.addView(head, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 24, this));
+        for (ProfileSwitcher.Profile p : profiles) {
+            LinearLayout c = addCard(10);
+            LinearLayout row = Ui.row(this);
+            String name = ProfileSwitcher.displayName(this, p);
+            row.addView(avatar(name, colorFor(p), 48));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(Ui.dp(this, 14), 0, 0, 0);
+            texts.addView(ui.text(this, name, 17, ui.ink, true));
+            texts.addView(ui.text(this, p.id == 0
+                    ? "Owner · user 0"
+                    : p.systemName + " · user " + p.id, 13, ui.muted, false));
+            row.addView(texts, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (p.isDemo() && me == 0) {
+                View trash = ui.icon(this, R.drawable.ic_trash, ui.muted, 22);
+                trash.setContentDescription("Remove " + name);
+                trash.setClickable(true);
+                trash.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
+                        Ui.dp(this, 8), Ui.dp(this, 8));
+                trash.setOnClickListener(v -> confirmRemove(p));
+                row.addView(trash);
+            }
+            c.addView(row);
+        }
+        content.addView(ui.text(this,
+                "Removing a profile deletes everything inside it. Owner, "
+                        + "NovaClone, Dual Messenger and Secure Folder can "
+                        + "never be removed from here.",
+                13, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+    }
+
+    private void createProfile(String rawName) {
+        if (busy) return;
+        String name = CreationProbe.sanitiseName(
+                rawName == null || rawName.trim().isEmpty() ? "Profile" : rawName);
+        ensureShizuku(() -> {
+            setBusy("Creating " + name + "…");
+            new Thread(() -> {
+                String[] error = {null};
+                ProfileSwitcher.Profile created =
+                        ProfileSwitcher.createDemo(this, name, error);
+                List<ProfileSwitcher.Profile> found =
+                        ProfileSwitcher.discover(this);
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (found != null) profiles = found;
+                    if (created == null) {
+                        showError(error[0] == null
+                                ? "Couldn't create the profile." : error[0],
+                                null);
+                    } else {
+                        Toast.makeText(this, created.systemName
+                                + " created — tap it to switch",
+                                Toast.LENGTH_LONG).show();
+                        showPage(PAGE_HOME);
+                    }
+                });
+            }).start();
+        });
+    }
+
+    private void confirmRemove(ProfileSwitcher.Profile p) {
+        if (!p.isDemo() || ProfileSwitcher.currentUserId() != 0) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(Ui.dp(this, 22), Ui.dp(this, 8),
+                Ui.dp(this, 22), Ui.dp(this, 4));
+        box.addView(ui.text(this,
+                "This deletes " + ProfileSwitcher.displayName(this, p)
+                        + " (user " + p.id + ") and everything inside it. "
+                        + "Type REMOVE to confirm.",
+                14, ui.muted, false));
+        final EditText typed = new EditText(this);
+        typed.setHint("REMOVE");
+        typed.setSingleLine(true);
+        box.addView(typed, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        new AlertDialog.Builder(this)
+                .setTitle("Remove profile?")
+                .setView(box)
+                .setPositiveButton("Remove", (d, w) -> {
+                    if (!"REMOVE".equals(typed.getText().toString().trim())) {
+                        Toast.makeText(this, "Type REMOVE to confirm",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    removeProfile(p);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void removeProfile(ProfileSwitcher.Profile p) {
+        if (busy) return;
+        ensureShizuku(() -> {
+            setBusy("Removing " + ProfileSwitcher.displayName(this, p) + "…");
+            new Thread(() -> {
+                ShellProbe.Result r = CreationProbe.removeUser(p.id);
+                List<ProfileSwitcher.Profile> found =
+                        ProfileSwitcher.discover(this);
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (found != null) profiles = found;
+                    if (r.ok()) {
+                        if (prefs().getInt("created_user_id", -1) == p.id) {
+                            prefs().edit().putInt("created_user_id", -1)
+                                    .apply();
+                        }
+                        ProfileSwitcher.rename(this, p.id, "");
+                        Toast.makeText(this, "Profile removed",
+                                Toast.LENGTH_SHORT).show();
+                        showPage(PAGE_CREATE);
+                    } else {
+                        showError("Couldn't remove that profile. "
+                                + "Tap to try again.", null);
+                    }
+                });
+            }).start();
+        });
+    }
+
+    // ---------- PROBE (under More) ----------
+
+    private void pageProbe() {
+        header("Probe & diagnostics",
+                "Read-only checks. Nothing here changes your phone.", false);
+
+        boolean installed = probe.shizukuInstalled();
+        boolean running = ShizukuClient.pingBinder();
+        boolean granted = running && ShizukuClient.checkSelfPermission();
+        if (running) ShizukuClient.refreshServerInfo();
+
+        LinearLayout card = addCard(20);
+        LinearLayout head = Ui.row(this);
+        head.addView(ui.icon(this, R.drawable.ic_shield, ui.blue, 26));
+        head.addView(ui.text(this, "  Shizuku", 17, ui.ink, true));
+        card.addView(head);
+        statusRow(card, "Installed",
+                installed ? "Yes · " + probe.shizukuVersionName() : "No",
+                installed);
+        statusRow(card, "Running",
+                running ? ShizukuClient.serverSummary() : "Not running",
+                running);
+        statusRow(card, "NovaProfiles permission",
+                granted ? "Granted" : running ? "Not granted yet" : "Unknown",
+                granted);
+        card.addView(ui.text(this,
+                "Use the thedjchi Shizuku fork 13.7.0 on Android 17 "
+                        + "(official 13.6.0 is broken there). Start it via "
+                        + "wireless debugging pairing; after a restart, "
+                        + "open Shizuku and tap Start again.",
+                13, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        TextView open = ui.pill(this, "Open Shizuku", false);
+        open.setOnClickListener(v -> openShizuku());
+        card.addView(open, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        TextView run = ui.pill(this,
+                shellRunning ? "Running shell probe…" : "Run shell probe", true);
+        if (!(running && granted) || shellRunning) {
+            run.setAlpha(0.45f);
+            run.setClickable(false);
+        } else {
+            run.setOnClickListener(v -> runShellProbe());
+        }
+        card.addView(run, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        shellStatus = ui.text(this, "", 13, ui.muted, false);
+        card.addView(shellStatus, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+
+        LinearLayout diag = addCard(14);
+        diag.addView(ui.text(this, "Diagnostics", 17, ui.ink, true));
+        TextView copy = ui.pill(this, "Copy diagnostics", true);
+        copy.setOnClickListener(v -> copyText("NovaProfiles diagnostics",
+                probe.diagnosticsText(), "Diagnostics copied"));
+        diag.addView(copy, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+
+        if (shellResults != null) {
+            LinearLayout verdict = addCard(14);
+            verdict.addView(ui.text(this, "What the shell found",
+                    17, ui.ink, true));
+            verdict.addView(ui.text(this, shellInterpretation,
+                    14, ui.ink, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+            TextView copyAll = ui.pill(this, "Copy shell results (full)", true);
+            copyAll.setOnClickListener(v -> copyText(
+                    "NovaProfiles shell probe",
+                    ShellProbe.fullText(shellResults, shellInterpretation),
+                    "Shell results copied"));
+            verdict.addView(copyAll, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+            for (ShellProbe.Result r : shellResults) {
+                LinearLayout c = addCard(10);
+                LinearLayout row = Ui.row(this);
+                row.addView(avatar(" ", r.ok() ? ui.green : ui.amber, 12));
+                row.addView(ui.text(this, "  " + r.label, 15, ui.ink, true),
+                        new LinearLayout.LayoutParams(0,
+                                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                row.addView(ui.badge(this,
+                        r.timedOut ? "Timed out"
+                                : !r.error.isEmpty() ? "Error"
+                                : "exit " + r.exitCode,
+                        r.ok() ? ui.green : ui.amber,
+                        r.ok() ? ui.greenSoft : ui.amberSoft));
+                c.addView(row);
+                TextView cmd = ui.text(this, "$ " + r.command, 13, ui.blue, true);
+                cmd.setTypeface(android.graphics.Typeface.MONOSPACE);
+                c.addView(cmd, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+                String body = ShellProbe.preview(r, 14);
+                if (!r.error.isEmpty()) body = r.error + "\n" + body;
+                TextView out = ui.text(this, body, 12, ui.muted, false);
+                out.setTypeface(android.graphics.Typeface.MONOSPACE);
+                out.setTextIsSelectable(true);
+                c.addView(out, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+            }
+        }
+
+        for (Probe.Check ch : probe.run()) {
+            LinearLayout c = addCard(10);
+            LinearLayout row = Ui.row(this);
+            int dot = ch.status == Probe.PASS ? ui.green
+                    : ch.status == Probe.WARN ? ui.amber : ui.muted;
+            row.addView(avatar(" ", dot, 12));
+            row.addView(ui.text(this, "  " + ch.title, 16, ui.ink, true),
+                    new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(ui.badge(this,
+                    ch.status == Probe.PASS ? "Good"
+                            : ch.status == Probe.WARN ? "Look" : "Info",
+                    dot,
+                    ch.status == Probe.PASS ? ui.greenSoft
+                            : ch.status == Probe.WARN ? ui.amberSoft : ui.chip));
+            c.addView(row);
+            c.addView(ui.text(this, ch.value, 14, ui.ink, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+            c.addView(ui.text(this, ch.meaning, 13, ui.muted, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 4, this));
+        }
+    }
+
+    private void statusRow(LinearLayout card, String label, String value,
+                           boolean good) {
+        LinearLayout r = Ui.row(this);
+        r.addView(avatar(" ", good ? ui.green : ui.amber, 12));
+        r.addView(ui.text(this, "  " + label, 15, ui.ink, true),
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        r.addView(ui.badge(this, value, good ? ui.green : ui.amber,
+                good ? ui.greenSoft : ui.amberSoft));
+        card.addView(r, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+    }
+
+    private void runShellProbe() {
+        if (shellRunning) return;
+        shellRunning = true;
+        showPage(PAGE_PROBE);
+        new Thread(() -> {
+            List<ShellProbe.Result> results = ShellProbe.runAll(
+                    (label, index, total) -> runOnUiThread(() -> {
+                        if (shellStatus != null) {
+                            shellStatus.setText("Running " + (index + 1) + "/"
+                                    + total + ": " + label + "…");
+                        }
+                    }));
+            String interpretation = ShellProbe.interpret(
+                    results, Math.max(0, probe.storageFreeBytes()));
+            runOnUiThread(() -> {
+                shellResults = results;
+                shellInterpretation = interpretation;
+                shellRunning = false;
+                if (page == PAGE_PROBE) showPage(PAGE_PROBE);
+            });
+        }).start();
+    }
+
+    // ---------- APP GUARD (under More) ----------
+
+    private void pageGuard() {
+        header("App Guard",
+                "Hidden admin apps that won't uninstall — find and "
+                        + "remove them.", false);
+        LinearLayout intro = addCard(16);
+        intro.addView(ui.text(this,
+                "Scans this profile for apps holding device-admin, "
+                        + "accessibility or hidden status. Core Samsung/"
+                        + "Android apps and NovaProfiles itself are never "
+                        + "offered for removal.",
+                14, ui.muted, false));
+        TextView scan = ui.pill(this, guardScanning
+                ? "Scanning…" : "Scan now", true);
+        scan.setOnClickListener(v -> {
+            if (!guardScanning) ensureShizuku(this::scanGuard);
+        });
+        intro.addView(scan, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+        if (guardLog.length() > 0) {
+            TextView copy = ui.pill(this, "Copy App Guard log", false);
+            copy.setOnClickListener(v -> copyText("App Guard log",
+                    guardLog.toString(), "App Guard log copied"));
+            intro.addView(copy, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        }
+
+        if (guardApps != null) {
+            if (guardApps.isEmpty()) {
+                LinearLayout card = addCard(16);
+                card.addView(ui.text(this,
+                        "Nothing suspicious found in this profile. 🎉",
+                        15, ui.ink, true));
+            }
+            for (AppGuard.GuardApp g : guardApps) guardCard(g);
+        }
+
+        List<String[]> removed = AppGuard.removedSystemApps(this);
+        if (!removed.isEmpty()) {
+            LinearLayout card = addCard(16);
+            card.addView(ui.text(this, "Removed system apps",
+                    16, ui.ink, true));
+            card.addView(ui.text(this,
+                    "Removed for this profile only — restore brings "
+                            + "them back.",
+                    13, ui.muted, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+            for (String[] r : removed) {
+                TextView restore = ui.pill(this,
+                        "Restore " + r[1], false);
+                restore.setOnClickListener(v -> ensureShizuku(() -> {
+                    setBusy("Restoring " + r[1] + "…");
+                    new Thread(() -> {
+                        String err = AppGuard.restore(this, r[0], guardLog);
+                        runOnUiThread(() -> {
+                            busy = false;
+                            Toast.makeText(this, err == null
+                                    ? r[1] + " restored" : err,
+                                    Toast.LENGTH_LONG).show();
+                            showPage(PAGE_GUARD);
+                        });
+                    }).start();
+                }));
+                card.addView(restore, Ui.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+            }
+        }
+    }
+
+    private void scanGuard() {
+        guardScanning = true;
+        showPage(PAGE_GUARD);
+        new Thread(() -> {
+            StringBuilder log = new StringBuilder();
+            List<AppGuard.GuardApp> found = AppGuard.scan(this, log);
+            runOnUiThread(() -> {
+                guardScanning = false;
+                guardLog.append(log);
+                if (found == null) {
+                    Toast.makeText(this,
+                            "Scan failed — is the engine running?",
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    guardApps = found;
+                }
+                if (page == PAGE_GUARD) showPage(PAGE_GUARD);
+            });
+        }).start();
+    }
+
+    private void guardCard(AppGuard.GuardApp g) {
+        LinearLayout card = addCard(16);
+        card.addView(ui.text(this, g.label, 17, ui.ink, true));
+        card.addView(ui.text(this, g.pkg, 12, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 2, this));
+        StringBuilder badges = new StringBuilder();
+        if (g.deviceOwner) badges.append("👑 Device owner  ");
+        if (g.profileOwner) badges.append("👑 Profile owner  ");
+        if (g.deviceAdmin) badges.append("🛡 Device admin  ");
+        if (g.accessibility) badges.append("♿ Accessibility on  ");
+        if (g.hidden && g.hiddenKnown) badges.append("🙈 Hidden  ");
+        if (g.system) badges.append("⚙ System app  ");
+        if (g.disabled) badges.append("⏸ Disabled  ");
+        if (g.deviceAdmin || g.deviceOwner || g.profileOwner) {
+            badges.append("🔒 Can't uninstall normally");
+        }
+        card.addView(ui.text(this, badges.toString().trim(), 13,
+                ui.amber, true),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+
+        if (g.protectedCore) {
+            card.addView(ui.text(this,
+                    "Protected core app — NovaProfiles never removes this.",
+                    13, ui.muted, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+            return;
+        }
+        if (g.deviceOwner || g.profileOwner) {
+            card.addView(ui.text(this,
+                    "Owner app — special removal. Android does not let "
+                            + "the shell delete a device/profile owner. "
+                            + "Remove it through the app's own admin "
+                            + "removal flow, or factory reset as last "
+                            + "resort. Disabling below may still work.",
+                    13, ui.muted, false),
+                    Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        } else {
+            TextView remove = ui.pill(this, "Remove app", true);
+            remove.setOnClickListener(v -> confirmRemoveGuard(g));
+            card.addView(remove, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        }
+        TextView disable = ui.pill(this,
+                g.disabled ? "Enable app" : "Disable (softer)", false);
+        disable.setOnClickListener(v -> ensureShizuku(() -> {
+            setBusy((g.disabled ? "Enabling " : "Disabling ")
+                    + g.label + "…");
+            new Thread(() -> {
+                String err = g.disabled
+                        ? AppGuard.enable(g.pkg, guardLog)
+                        : AppGuard.disable(g, guardLog);
+                runOnUiThread(() -> {
+                    busy = false;
+                    page = PAGE_GUARD;
+                    Toast.makeText(this, err == null
+                            ? g.label + (g.disabled
+                                    ? " enabled" : " disabled") : err,
+                            Toast.LENGTH_LONG).show();
+                    scanGuard();
+                });
+            }).start();
+        }));
+        card.addView(disable, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+    }
+
+    private void confirmRemoveGuard(AppGuard.GuardApp g) {
+        if (g.system) {
+            // Typed confirm for system apps.
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            int pad = Ui.dp(this, 20);
+            box.setPadding(pad, pad / 2, pad, 0);
+            box.addView(ui.text(this,
+                    "Remove system app " + g.label + " (" + g.pkg
+                            + ") for this profile? It can be restored "
+                            + "later from App Guard. Type REMOVE to "
+                            + "confirm.",
+                    14, ui.muted, false));
+            final EditText typed = new EditText(this);
+            typed.setHint("REMOVE");
+            box.addView(typed, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+            new AlertDialog.Builder(this)
+                    .setTitle("Remove " + g.label + "?")
+                    .setView(box)
+                    .setPositiveButton("Remove", (d, w) -> {
+                        if ("REMOVE".equals(
+                                typed.getText().toString().trim())) {
+                            removeGuard(g);
+                        } else {
+                            Toast.makeText(this,
+                                    "Type REMOVE exactly to confirm.",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Remove " + g.label + "?")
+                .setMessage(g.label + " (" + g.pkg + ") will be "
+                        + "deactivated and uninstalled from this profile. "
+                        + "Its data goes with it.")
+                .setPositiveButton("Remove", (d, w) -> removeGuard(g))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void removeGuard(AppGuard.GuardApp g) {
+        ensureShizuku(() -> {
+            setBusy("Removing " + g.label + "…");
+            new Thread(() -> {
+                String deactivate = AppGuard.tryDeactivateAdmin(g, guardLog);
+                AppGuard.stripAccessibility(g, guardLog);
+                AppGuard.forceStop(g, guardLog);
+                String err = null;
+                if ("non-test".equals(deactivate)) {
+                    err = "non-test";
+                } else {
+                    err = AppGuard.uninstall(this, g, guardLog);
+                }
+                final String result = err;
+                runOnUiThread(() -> {
+                    busy = false;
+                    page = PAGE_GUARD;
+                    if (result == null) {
+                        Toast.makeText(this, g.label + " removed 🎉",
+                                Toast.LENGTH_LONG).show();
+                        scanGuard();
+                    } else if ("non-test".equals(result)) {
+                        // Android only lets the user deactivate a
+                        // production admin. Guide them there.
+                        new AlertDialog.Builder(this)
+                                .setTitle("One toggle in Settings")
+                                .setMessage(g.label + " holds device-"
+                                        + "admin that Android only lets "
+                                        + "you switch off yourself. Tap "
+                                        + "Open, turn " + g.label
+                                        + " OFF in Device admin apps, "
+                                        + "come back and tap Remove "
+                                        + "again — NovaProfiles finishes "
+                                        + "the uninstall.")
+                                .setPositiveButton("Open Device admin apps",
+                                        (d, w) -> {
+                                    try {
+                                        startActivity(new Intent(
+                                                "android.settings."
+                                                + "DEVICE_ADMIN_SETTINGS"));
+                                    } catch (Exception e) {
+                                        startActivity(new Intent(
+                                                android.provider.Settings
+                                                .ACTION_SECURITY_SETTINGS));
+                                    }
+                                })
+                                .setNegativeButton("Later", null)
+                                .show();
+                        showPage(PAGE_GUARD);
+                    } else {
+                        Toast.makeText(this, result,
+                                Toast.LENGTH_LONG).show();
+                        showPage(PAGE_GUARD);
+                    }
+                });
+            }).start();
+        });
+    }
+
+
+    // ---------- APP LOCK / HIDE / CLONE (under More) ----------
+
+    private void ensurePicker(Runnable then) {
+        if (pickerApps != null) { then.run(); return; }
+        new Thread(() -> {
+            java.util.List<Apps.Entry> apps = Apps.launchable(this);
+            runOnUiThread(() -> { pickerApps = apps; then.run(); });
+        }).start();
+    }
+
+    private void searchField(int pageId) {
+        final EditText search = new EditText(this);
+        search.setHint("Search apps…");
+        search.setText(pickerQuery);
+        search.setSelection(pickerQuery.length());
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a,
+                    int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a,
+                    int b, int c) { }
+            @Override public void afterTextChanged(
+                    android.text.Editable s) {
+                String q = s.toString();
+                if (!q.equals(pickerQuery)) {
+                    pickerQuery = q;
+                    // Rebuild list only, keep keyboard focus via delay.
+                    search.postDelayed(() -> {
+                        if (page == pageId
+                                && q.equals(pickerQuery)) showPage(pageId);
+                    }, 350);
+                }
+            }
+        });
+        LinearLayout card = addCard(14);
+        card.addView(search);
+    }
+
+    private LinearLayout appRow(Apps.Entry e, String actionLabel,
+                                boolean primary, Runnable action) {
+        LinearLayout card = addCard(10);
+        LinearLayout row = Ui.row(this);
+        if (e.icon != null) {
+            android.widget.ImageView iv = new android.widget.ImageView(this);
+            iv.setImageDrawable(e.icon);
+            row.addView(iv, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 40), Ui.dp(this, 40)));
+        }
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0);
+        texts.addView(ui.text(this, e.label, 15, ui.ink, true));
+        texts.addView(ui.text(this, e.pkg, 11, ui.muted, false));
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (actionLabel != null) {
+            TextView btn = ui.pill(this, actionLabel, primary);
+            btn.setOnClickListener(v -> action.run());
+            row.addView(btn);
+        }
+        card.addView(row);
+        return card;
+    }
+
+    private void pageLock() {
+        header("App Lock", "Fingerprint/PIN gate for apps you choose.", false);
+        LinearLayout card = addCard(16);
+        boolean usage = AppLock.hasUsageAccess(this);
+        boolean overlay = AppLock.hasOverlay(this);
+        card.addView(ui.text(this,
+                "How it works: NovaProfiles watches which app is in front "
+                        + "(Usage Access) and puts a lock screen over "
+                        + "locked apps until you unlock with fingerprint/"
+                        + "face or PIN.\n\nHonest limit: force-stopping or "
+                        + "uninstalling NovaProfiles defeats App Lock "
+                        + "unless anti-uninstall (below) is on.",
+                14, ui.muted, false));
+        if (!usage) {
+            TextView b = ui.pill(this,
+                    "1 · Allow Usage Access", true);
+            b.setOnClickListener(v -> {
+                AppLock.openUsageAccessSettings(this);
+                Toast.makeText(this,
+                        "Find NovaProfiles and turn on Usage Access, "
+                                + "then come back.",
+                        Toast.LENGTH_LONG).show();
+            });
+            card.addView(b, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        }
+        if (!overlay) {
+            TextView b = ui.pill(this,
+                    "2 · Allow display over other apps", true);
+            b.setOnClickListener(v -> {
+                AppLock.openOverlaySettings(this);
+                Toast.makeText(this,
+                        "Allow NovaProfiles to display over other apps, "
+                                + "then come back.",
+                        Toast.LENGTH_LONG).show();
+            });
+            card.addView(b, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        }
+        TextView pinBtn = ui.pill(this, AppLock.hasPin(this)
+                ? "Change PIN" : "Set PIN", !AppLock.hasPin(this));
+        pinBtn.setOnClickListener(v -> setPinDialog());
+        card.addView(pinBtn, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        String[] modes = {"Relock: immediately", "Relock: after 1 minute",
+                "Relock: when screen turns off"};
+        TextView modeBtn = ui.pill(this,
+                modes[AppLock.relockMode(this)], false);
+        modeBtn.setOnClickListener(v -> {
+            int next = (AppLock.relockMode(this) + 1) % 3;
+            AppLock.setRelockMode(this, next);
+            AppLock.relockAll();
+            showPage(PAGE_LOCK);
+        });
+        card.addView(modeBtn, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        boolean admin = isDeviceAdmin();
+        TextView adminBtn = ui.pill(this, admin
+                ? "Anti-uninstall: ON (tap to manage)"
+                : "Anti-uninstall: OFF — turn on", false);
+        adminBtn.setOnClickListener(v -> {
+            if (admin) {
+                startActivity(new Intent(
+                        "android.settings.DEVICE_ADMIN_SETTINGS"));
+            } else {
+                Intent i = new Intent(android.app.admin.DevicePolicyManager
+                        .ACTION_ADD_DEVICE_ADMIN);
+                i.putExtra(android.app.admin.DevicePolicyManager
+                        .EXTRA_DEVICE_ADMIN,
+                        new android.content.ComponentName(this,
+                                NovaAdminReceiver.class));
+                i.putExtra(android.app.admin.DevicePolicyManager
+                        .EXTRA_ADD_EXPLANATION,
+                        "Blocks casual uninstall of NovaProfiles so App "
+                                + "Lock can't be removed by force. You can "
+                                + "turn it off any time in Settings → "
+                                + "Device admin apps.");
+                startActivity(i);
+            }
+        });
+        card.addView(adminBtn, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+
+        searchField(PAGE_LOCK);
+        ensurePicker(() -> {
+            if (page != PAGE_LOCK) return;
+            java.util.Set<String> locked = AppLock.locked(this);
+            for (Apps.Entry e : pickerApps) {
+                if (!Apps.matches(e, pickerQuery)) continue;
+                boolean isLocked = locked.contains(e.pkg);
+                appRow(e, isLocked ? "🔒 Locked" : "Lock", isLocked,
+                        () -> {
+                            AppLock.setLocked(this, e.pkg, !isLocked);
+                            if (!AppLock.locked(this).isEmpty()) {
+                                LockService.start(this);
+                            } else {
+                                LockService.stop(this);
+                            }
+                            showPage(PAGE_LOCK);
+                        });
+            }
+        });
+    }
+
+    private boolean isDeviceAdmin() {
+        android.app.admin.DevicePolicyManager dpm =
+                (android.app.admin.DevicePolicyManager) getSystemService(
+                        DEVICE_POLICY_SERVICE);
+        return dpm != null && dpm.isAdminActive(
+                new android.content.ComponentName(this,
+                        NovaAdminReceiver.class));
+    }
+
+    private void setPinDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(this, 20);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(ui.text(this,
+                "Choose a 4–8 digit PIN. It is stored only as a salted "
+                        + "hash. If you forget it, fingerprint still "
+                        + "unlocks; recovery is removing App Lock data "
+                        + "in Settings → Apps → NovaProfiles.",
+                14, ui.muted, false));
+        final EditText pin = new EditText(this);
+        pin.setHint("New PIN");
+        pin.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        box.addView(pin, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        new AlertDialog.Builder(this)
+                .setTitle("Set App Lock PIN")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    String v = pin.getText().toString().trim();
+                    if (v.length() < 4 || v.length() > 8) {
+                        Toast.makeText(this, "PIN must be 4–8 digits.",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    AppLock.setPin(this, v);
+                    Toast.makeText(this, "PIN saved", Toast.LENGTH_SHORT)
+                            .show();
+                    showPage(PAGE_LOCK);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void pageHide() {
+        header("Hide Apps",
+                "Hidden apps leave the launcher; data is preserved.",
+                false);
+        LinearLayout intro = addCard(16);
+        intro.addView(ui.text(this,
+                "Hiding works in this profile only. Restore any time "
+                        + "from the hidden list below. Core apps and "
+                        + "NovaProfiles itself are never hidden.",
+                14, ui.muted, false));
+        if (hideLog.length() > 0) {
+            TextView copy = ui.pill(this, "Copy Hide log", false);
+            copy.setOnClickListener(v -> copyText("Hide log",
+                    hideLog.toString(), "Hide log copied"));
+            intro.addView(copy, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        }
+        java.util.List<String[]> hidden = HideApps.hidden(this);
+        if (!hidden.isEmpty()) {
+            LinearLayout card = addCard(14);
+            card.addView(ui.text(this, "Hidden apps", 16, ui.ink, true));
+            for (String[] h : hidden) {
+                TextView b = ui.pill(this, "Unhide " + h[1], false);
+                b.setOnClickListener(v -> ensureShizuku(() -> {
+                    setBusy("Unhiding " + h[1] + "…");
+                    new Thread(() -> {
+                        String err = HideApps.unhide(this, h[0], h[2],
+                                hideLog);
+                        runOnUiThread(() -> {
+                            busy = false;
+                            page = PAGE_HIDE;
+                            Toast.makeText(this, err == null
+                                    ? h[1] + " is back" : err,
+                                    Toast.LENGTH_LONG).show();
+                            pickerApps = null;
+                            showPage(PAGE_HIDE);
+                        });
+                    }).start();
+                }));
+                card.addView(b, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+            }
+        }
+        searchField(PAGE_HIDE);
+        ensurePicker(() -> {
+            if (page != PAGE_HIDE) return;
+            java.util.Set<String> hiddenPkgs = new java.util.HashSet<>();
+            for (String[] h : HideApps.hidden(this)) hiddenPkgs.add(h[0]);
+            for (Apps.Entry e : pickerApps) {
+                if (!Apps.matches(e, pickerQuery)) continue;
+                if (hiddenPkgs.contains(e.pkg)) continue;
+                boolean prot = AppGuard.isProtected(e.pkg);
+                appRow(e, prot ? "Protected" : "Hide", false, () -> {
+                    if (prot) {
+                        Toast.makeText(this,
+                                "Protected core app — never hidden.",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    new AlertDialog.Builder(this)
+                            .setTitle("Hide " + e.label + "?")
+                            .setMessage(e.label + " (" + e.pkg + ") will "
+                                    + "disappear from the launcher in "
+                                    + "this profile. Its data is kept; "
+                                    + "unhide it here any time.")
+                            .setPositiveButton("Hide", (d, w) ->
+                                    ensureShizuku(() -> {
+                                setBusy("Hiding " + e.label + "…");
+                                new Thread(() -> {
+                                    String err = HideApps.hide(this,
+                                            e.pkg, e.label, hideLog);
+                                    runOnUiThread(() -> {
+                                        busy = false;
+                                        page = PAGE_HIDE;
+                                        Toast.makeText(this, err == null
+                                                ? e.label + " hidden 🙈"
+                                                : err,
+                                                Toast.LENGTH_LONG).show();
+                                        pickerApps = null;
+                                        showPage(PAGE_HIDE);
+                                    });
+                                }).start();
+                            }))
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                });
+            }
+        });
+    }
+
+    private void pageClone() {
+        header("Clone Apps",
+                "Second copies, real-time — no profile switch.", false);
+        LinearLayout intro = addCard(16);
+        boolean space = CloneApps.spaceExists(this);
+        intro.addView(ui.text(this, space
+                ? "Clones live in Clone Space with their own account and "
+                        + "data, badged icon, native speed. Tap Clone, "
+                        + "then Open or Pin — it behaves like a normal "
+                        + "second app. You never switch profiles."
+                : "Clone Space isn't set up yet. One tap creates it "
+                        + "(Android's own setup screen), then cloning is "
+                        + "instant.",
+                14, ui.muted, false));
+        if (!space) {
+            TextView setup = ui.pill(this, "Set up Clone Space", true);
+            setup.setOnClickListener(v -> {
+                if (CloneApps.provisioningAllowed(this)) {
+                    CloneApps.startProvisioning(this);
+                } else {
+                    Toast.makeText(this,
+                            "Android says a managed profile can't be "
+                                    + "added right now (one may already "
+                                    + "exist).",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+            intro.addView(setup, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        }
+        if (cloneLog.length() > 0) {
+            TextView copy = ui.pill(this, "Copy Clone log", false);
+            copy.setOnClickListener(v -> copyText("Clone log",
+                    cloneLog.toString(), "Clone log copied"));
+            intro.addView(copy, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        }
+        if (!space) return;
+        searchField(PAGE_CLONE);
+        ensurePicker(() -> {
+            if (page != PAGE_CLONE) return;
+            if (clonedPkgs == null) {
+                ensureShizuku(() -> new Thread(() -> {
+                    int id = CloneApps.spaceUserId(this);
+                    java.util.Set<String> cloned =
+                            CloneApps.clonedPackages(this, id);
+                    runOnUiThread(() -> {
+                        cloneSpaceId = id;
+                        clonedPkgs = cloned;
+                        if (page == PAGE_CLONE) showPage(PAGE_CLONE);
+                    });
+                }).start());
+                LinearLayout card = addCard(14);
+                card.addView(ui.text(this, "Checking clones…", 14,
+                        ui.muted, false));
+                return;
+            }
+            for (Apps.Entry e : pickerApps) {
+                if (!Apps.matches(e, pickerQuery)) continue;
+                boolean cloned = clonedPkgs.contains(e.pkg);
+                boolean prot = AppGuard.isProtected(e.pkg);
+                LinearLayout card = appRow(e,
+                        prot ? "Protected" : cloned ? "Open clone" : "Clone",
+                        cloned, () -> {
+                            if (prot) {
+                                Toast.makeText(this,
+                                        "Protected core app — never cloned.",
+                                        Toast.LENGTH_SHORT).show();
+                            } else if (cloned) {
+                                if (!CloneApps.openClone(this, e.pkg)) {
+                                    Toast.makeText(this,
+                                            "Couldn't open the clone — "
+                                                    + "is Clone Space "
+                                                    + "paused?",
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            } else {
+                                cloneApp(e);
+                            }
+                        });
+                card.addView(ui.text(this,
+                        CloneApps.badge(this, e.pkg, e.label),
+                        12, ui.muted, false),
+                        Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+                if (cloned && !prot) {
+                    LinearLayout row = Ui.row(this);
+                    TextView pin = ui.pill(this, "Pin to home screen",
+                            false);
+                    pin.setOnClickListener(v -> {
+                        String err = CloneApps.pinShortcut(this, e.pkg,
+                                e.label);
+                        Toast.makeText(this, err == null
+                                ? "Shortcut pinned — look for “"
+                                        + e.label + " · Clone”"
+                                : err, Toast.LENGTH_LONG).show();
+                    });
+                    row.addView(pin, new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    TextView remove = ui.pill(this, "Remove clone", false);
+                    remove.setOnClickListener(v ->
+                            new AlertDialog.Builder(this)
+                            .setTitle("Remove " + e.label + " clone?")
+                            .setMessage("The clone and its data inside "
+                                    + "Clone Space are deleted. Your "
+                                    + "original " + e.label + " and its "
+                                    + "data are not touched.")
+                            .setPositiveButton("Remove clone", (d, w) ->
+                                    ensureShizuku(() -> {
+                                setBusy("Removing clone…");
+                                new Thread(() -> {
+                                    String err = CloneApps.removeClone(
+                                            cloneSpaceId, e.pkg, cloneLog);
+                                    runOnUiThread(() -> {
+                                        busy = false;
+                                        page = PAGE_CLONE;
+                                        clonedPkgs = null;
+                                        Toast.makeText(this, err == null
+                                                ? "Clone removed" : err,
+                                                Toast.LENGTH_LONG).show();
+                                        showPage(PAGE_CLONE);
+                                    });
+                                }).start();
+                            }))
+                            .setNegativeButton("Cancel", null)
+                            .show());
+                    LinearLayout.LayoutParams lp2 =
+                            new LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    lp2.leftMargin = Ui.dp(this, 10);
+                    row.addView(remove, lp2);
+                    card.addView(row, Ui.lp(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+                }
+            }
+        });
+    }
+
+    private void cloneApp(Apps.Entry e) {
+        ensureShizuku(() -> {
+            setBusy("Cloning " + e.label + "…");
+            new Thread(() -> {
+                int id = cloneSpaceId > 0 ? cloneSpaceId
+                        : CloneApps.spaceUserId(this);
+                String err = CloneApps.clone(this, id, e.pkg, cloneLog);
+                runOnUiThread(() -> {
+                    busy = false;
+                    page = PAGE_CLONE;
+                    clonedPkgs = null;
+                    cloneSpaceId = id;
+                    Toast.makeText(this, err == null
+                            ? e.label + " cloned 🎉 Tap Open clone."
+                            : err, Toast.LENGTH_LONG).show();
+                    showPage(PAGE_CLONE);
+                });
+            }).start();
+        });
+    }
+
+    // ---------- GUIDE / ABOUT (under More) ----------
+
+    private void pageGuide() {
+        header("Guide", "One tap switching, in plain words.", false);
+        guideCard("Switch profiles",
+                "Open NovaProfiles and tap the other profile's card. "
+                        + "That's it — the phone switches automatically. "
+                        + "Inside the other profile, tap Owner to come back.");
+        guideCard("Even faster",
+                "Quick Settings tile: swipe down twice, tap the pencil/"
+                        + "edit icon, drag “Switch profile” into your "
+                        + "tiles. Tapping it switches directly — its label "
+                        + "shows where you'll go.\n\n"
+                        + "Home-screen shortcut: More → Pin “Switch "
+                        + "profile” shortcut. One icon, tap to toggle.");
+        guideCard("First time in a profile",
+                "A new profile may show a setup screen the first time. "
+                        + "Skip account sign-in until you've checked it "
+                        + "feels right. NovaProfiles is installed inside "
+                        + "automatically, so switching back always works "
+                        + "from the Owner card, the tile or the shortcut.");
+        guideCard("Built-in engine",
+                "NovaProfiles carries its own engine — no separate "
+                        + "Shizuku app to install. The one permission "
+                        + "Android requires is pairing with Wireless "
+                        + "debugging once (Developer options on, code "
+                        + "typed only on this phone). Pairing is "
+                        + "remembered; after a phone restart, tap Start "
+                        + "engine once and switching is back.\n\n"
+                        + "If you're ever stuck in a profile, restart the "
+                        + "phone: it always comes back to Owner.");
+        guideCard("Honest limits",
+                "Samsung hides real user profiles on Galaxy phones, so "
+                        + "these profiles use the one user type Samsung "
+                        + "left open (demo type, up to 3). They are whole "
+                        + "separate users and switching is proven on this "
+                        + "phone, but the system could remove a demo "
+                        + "profile — keep anything precious also on Owner "
+                        + "until yours has survived a few weeks.");
+    }
+
+    private void guideCard(String title, String body) {
+        LinearLayout card = addCard(14);
+        card.addView(ui.text(this, title, 17, ui.ink, true));
+        card.addView(ui.text(this, body, 14, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+    }
+
+    private void pageAbout() {
+        header("About", "NovaProfiles v0.6.0 — self-contained one-click profiles.", false);
+        LinearLayout card = addCard(20);
+        card.addView(ui.text(this,
+                "Real phone profiles for Galaxy phones: tap a card, the "
+                        + "whole phone switches — own home screen, apps, "
+                        + "accounts, files and desktop.",
+                15, ui.ink, false));
+        card.addView(ui.text(this,
+                "Everything is built in: the engine that switches "
+                        + "profiles lives inside NovaProfiles — no "
+                        + "separate Shizuku app. Android's one required "
+                        + "permission is the Wireless-debugging pairing "
+                        + "you allow once. Network permissions exist only "
+                        + "for that local pairing (finding this phone's "
+                        + "own debugging service); nothing leaves the "
+                        + "phone. It only ever switches between Owner and "
+                        + "profiles it created.",
+                14, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        card.addView(ui.text(this,
+                "Engine: Shizuku by RikkaApps, thedjchi fork 13.7.0 "
+                        + "(manager Apache License 2.0; Shizuku-API MIT "
+                        + "License), embedded and rebranded so NovaProfiles "
+                        + "is its manager. Full licences in the project "
+                        + "README.",
+                13, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+
+        LinearLayout credits = addCard(14);
+        CoffeeTipView coffee = new CoffeeTipView(this, false);
+        coffee.setOnCoinTap(this::copyCoin);
+        credits.addView(coffee, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        credits.addView(ui.text(this,
+                "Built by Omotoso Omotayo Olawande — github.com/ola1de",
+                15, ui.ink, true),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        String[][] tips = {
+                {"BTC", "For Coffee (BTC): " + BTC},
+                {"ETH", "ETH: " + ETH_BNB},
+                {"BNB", "BNB: " + ETH_BNB},
+        };
+        for (String[] tip : tips) {
+            TextView line = ui.text(this, tip[1], 12, ui.muted, false);
+            line.setTextIsSelectable(true);
+            line.setOnClickListener(v -> copyCoin(tip[0]));
+            line.setOnLongClickListener(v -> {
+                copyCoin(tip[0]);
+                return true;
+            });
+            credits.addView(line, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+        }
+        credits.addView(ui.text(this,
+                "Tap the cup or a coin to copy its address.",
+                12, ui.muted, false),
+                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+    }
+}

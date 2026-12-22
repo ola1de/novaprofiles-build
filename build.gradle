@@ -1,0 +1,33 @@
+plugins {
+    id "idea"
+    id "com.android.library" apply false
+    id "org.jetbrains.kotlin.android" apply false
+}
+
+idea.module {
+    excludeDirs += file("out")
+}
+
+subprojects { subproject ->
+    plugins.withId("com.android.base") {
+        android {
+            compileSdk = 37
+            buildToolsVersion = "37.0.0"
+            ndkVersion = "29.0.14206865"
+            defaultConfig {
+                minSdk = 24
+                targetSdk = 37
+            }
+            compileOptions {
+                sourceCompatibility = JavaVersion.VERSION_21
+                targetCompatibility = JavaVersion.VERSION_21
+            }
+        }
+    }
+}
+
+// NovaProfiles v0.6: fixed version (installs over v0.5, versionCode 5).
+ext {
+    versionCode = 6
+    versionName = "0.6.0"
+}

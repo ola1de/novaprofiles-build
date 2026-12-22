@@ -1,0 +1,49 @@
+name: build-novaprofiles
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install SDK 37 + NDK + CMake
+        run: |
+          set -e
+          SDK=$HOME/android-sdk
+          mkdir -p $SDK/platforms $SDK/build-tools $SDK/ndk $SDK/cmake $SDK/licenses
+          cd /tmp
+          curl -sL -O https://dl.google.com/android/repository/platform-37.0_r02.zip
+          curl -sL -O https://dl.google.com/android/repository/build-tools_r37_linux.zip
+          curl -sL -O https://dl.google.com/android/repository/android-ndk-r29-linux.zip
+          curl -sL -O https://dl.google.com/android/repository/cmake-3.31.6-linux.zip
+          unzip -q platform-37.0_r02.zip && mv android-37.0 $SDK/platforms/android-37
+          unzip -q build-tools_r37_linux.zip && mv android-37.0 $SDK/build-tools/37.0.0
+          unzip -q android-ndk-r29-linux.zip && mv android-ndk-r29 $SDK/ndk/29.0.14206865
+          mkdir -p $SDK/cmake/3.31.6 && unzip -q cmake-3.31.6-linux.zip -d $SDK/cmake/3.31.6
+          printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n' > $SDK/licenses/android-sdk-license
+          printf '\n84831b9409646a918e30573bab4c9c91346d8abd\n' > $SDK/licenses/android-sdk-preview-license
+          echo "sdk.dir=$SDK" > local.properties
+          echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
+      - name: CI signing key (re-signed locally with release key after)
+        run: |
+          keytool -genkeypair -keystore $HOME/ci.keystore -storepass android \
+            -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=CI"
+          cat > signing.properties <<PROPS
+          KEYSTORE_FILE=$HOME/ci.keystore
+          KEYSTORE_PASSWORD=android
+          KEYSTORE_ALIAS=androiddebugkey
+          KEYSTORE_ALIAS_PASSWORD=android
+          PROPS
+      - name: Build debug APK
+        run: ./gradlew :manager:assembleDebug --max-workers=4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: novaprofiles-apk
+          path: manager/build/outputs/apk/debug/*.apk

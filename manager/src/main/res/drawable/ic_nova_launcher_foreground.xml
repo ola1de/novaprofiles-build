@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two profile avatars: Owner (back, translucent) and a second profile
+     (front, solid white with violet face). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#66FFFFFF"
+        android:pathData="M38,30a11,11 0,1 0,0.001 0zM38,46c-10,0 -18,5 -18,11.5V62h36v-4.5C56,51 48,46 38,46z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M66,38a13,13 0,1 0,0.001 0z"/>
+    <path android:fillColor="#5B2EE5"
+        android:pathData="M66,31a7,7 0,1 0,0.001 0z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M66,56c-12,0 -22,6 -22,14v6h44v-6c0,-8 -10,-14 -22,-14z"/>
+    <path android:fillColor="#5B2EE5"
+        android:pathData="M66,62c-7,0 -13,3.5 -13,8.5V74h26v-3.5C79,65.5 73,62 66,62z"/>
+</vector>
