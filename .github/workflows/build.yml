@@ -42,7 +42,7 @@ jobs:
           KEYSTORE_ALIAS_PASSWORD=android
           PROPS
       - name: Build debug APK
-        run: ./gradlew :manager:assembleDebug --max-workers=4
+        run: bash gradlew :manager:assembleDebug --max-workers=4
       - uses: actions/upload-artifact@v4
         with:
           name: novaprofiles-apk
