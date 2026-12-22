@@ -22,7 +22,7 @@ jobs:
           curl -sL -O https://dl.google.com/android/repository/build-tools_r37_linux.zip
           curl -sL -O https://dl.google.com/android/repository/android-ndk-r29-linux.zip
           curl -sL -O https://dl.google.com/android/repository/cmake-3.31.6-linux.zip
-          unzip -q platform-37.0_r02.zip && mv android-37.0 $SDK/platforms/android-37
+          unzip -q platform-37.0_r02.zip && mv android-37.0 $SDK/platforms/android-37.0
           unzip -q build-tools_r37_linux.zip && mv android-37.0 $SDK/build-tools/37.0.0
           unzip -q android-ndk-r29-linux.zip && mv android-ndk-r29 $SDK/ndk/29.0.14206865
           mkdir -p $SDK/cmake/3.31.6 && unzip -q cmake-3.31.6-linux.zip -d $SDK/cmake/3.31.6
