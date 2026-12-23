@@ -13,11 +13,11 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 /**
- * Animated coffee cup + BTC/ETH/BNB coins, all drawn — no image assets.
- * Cup gently bobs with three looping steam wisps; coins flip/shine in
- * turn. Tap a coin (or the cup, for BTC) to copy that address; a small
- * sparkle burst plays as feedback. Respects reduced-motion (animator
- * duration scale 0 = static drawing).
+ * One animated icon per view (v0.6.2 organised coffee card): mode CUP
+ * is the steaming cup, BTC/ETH/BNB are single coin logos. All drawn,
+ * no image assets. The view is properly clickable — v0.6.1 never
+ * claimed ACTION_DOWN, so Android never delivered the tap and copy
+ * silently never fired. Respects reduced-motion.
  */
 public class CoffeeTipView extends View {
 
@@ -25,20 +25,23 @@ public class CoffeeTipView extends View {
         void onCoin(String coin);
     }
 
+    static final int CUP = 0, BTC = 1, ETH = 2, BNB = 3;
+
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final boolean compact;
+    private final int mode;
+    private final boolean compact = false;
     private OnCoinTap listener;
     private ValueAnimator animator;
     private float phase;          // 0..1 loop
     private long burstStart = -1; // sparkle burst timing
     private float burstX, burstY;
-    private final RectF[] coinRects = new RectF[3];
-    private RectF cupRect = new RectF();
     private final boolean reducedMotion;
 
-    public CoffeeTipView(Context ctx, boolean compact) {
+    public CoffeeTipView(Context ctx, int mode) {
         super(ctx);
-        this.compact = compact;
+        this.mode = mode;
+        setClickable(true);
+        setFocusable(true);
         float scale = 1f;
         try {
             scale = Settings.Global.getFloat(ctx.getContentResolver(),
@@ -46,28 +49,30 @@ public class CoffeeTipView extends View {
         } catch (Exception ignored) {
         }
         reducedMotion = scale == 0f;
-        setContentDescription("Coffee tip coins: Bitcoin, Ethereum, BNB. "
-                + "Tap a coin to copy its address.");
+        setContentDescription(mode == CUP ? "Buy me a coffee"
+                : "Tap to copy " + coinName() + " address");
     }
 
     void setOnCoinTap(OnCoinTap l) {
         listener = l;
     }
 
-    void burstAtCoin(int index) {
-        if (index >= 0 && index < 3 && coinRects[index] != null) {
-            burstX = coinRects[index].centerX();
-            burstY = coinRects[index].centerY();
-            burstStart = System.currentTimeMillis();
-            invalidate();
-        }
+    private String coinName() {
+        return mode == BTC ? "BTC" : mode == ETH ? "ETH" : "BNB";
+    }
+
+    void burst() {
+        burstX = getWidth() / 2f;
+        burstY = getHeight() / 2f;
+        burstStart = System.currentTimeMillis();
+        invalidate();
     }
 
     @Override
     protected void onMeasure(int wSpec, int hSpec) {
-        int w = MeasureSpec.getSize(wSpec);
-        int h = (int) (dp(compact ? 64 : 118));
-        setMeasuredDimension(w, h);
+        int size = (int) dp(mode == CUP ? 56 : 44);
+        setMeasuredDimension(
+                resolveSize(size, wSpec), resolveSize(size, hSpec));
     }
 
     @Override
@@ -109,45 +114,27 @@ public class CoffeeTipView extends View {
     protected void onDraw(Canvas c) {
         super.onDraw(c);
         float w = getWidth(), h = getHeight();
-        float unit = compact ? dp(40) : dp(72);      // cup width
-        float cupCx = w * (compact ? 0.16f : 0.20f);
-        float bob = reducedMotion ? 0
-                : (float) Math.sin(phase * Math.PI * 2) * dp(2.5f);
-        float cupCy = h * 0.58f + bob;
-        drawCup(c, cupCx, cupCy, unit);
-        cupRect.set(cupCx - unit * 0.62f, cupCy - unit * 0.75f,
-                cupCx + unit * 0.72f, cupCy + unit * 0.55f);
-
-        float coinR = compact ? dp(17) : dp(30);
-        float startX = w * (compact ? 0.40f : 0.46f);
-        float gap = (w - startX - coinR) / 2.35f;
-        for (int i = 0; i < 3; i++) {
-            float cx = startX + i * gap;
-            float cy = h * 0.52f + (reducedMotion ? 0
-                    : (float) Math.sin((phase + i * 0.18f) * Math.PI * 2)
-                            * dp(3f));
-            // Gentle flip: horizontal squash in turn.
+        float cx = w / 2f, cy = h / 2f;
+        if (mode == CUP) {
+            float bob = reducedMotion ? 0
+                    : (float) Math.sin(phase * Math.PI * 2) * dp(2f);
+            drawCup(c, cx - dp(3), cy + dp(4) + bob, Math.min(w, h) * 0.92f);
+        } else {
+            float r = Math.min(w, h) * 0.40f;
+            float floatY = reducedMotion ? 0
+                    : (float) Math.sin((phase + mode * 0.18f)
+                            * Math.PI * 2) * dp(1.6f);
             float flip = reducedMotion ? 1f
-                    : 0.72f + 0.28f * (float) Math.abs(Math.cos(
-                            (phase + i * 0.18f) * Math.PI * 2));
-            coinRects[i] = new RectF(cx - coinR, cy - coinR,
-                    cx + coinR, cy + coinR);
+                    : 0.78f + 0.22f * (float) Math.abs(Math.cos(
+                            (phase + mode * 0.18f) * Math.PI * 2));
             c.save();
-            c.translate(cx, cy);
+            c.translate(cx, cy + floatY);
             c.scale(flip, 1f);
-            c.translate(-cx, -cy);
-            if (i == 0) drawBtc(c, cx, cy, coinR);
-            else if (i == 1) drawEth(c, cx, cy, coinR);
-            else drawBnb(c, cx, cy, coinR);
+            c.translate(-cx, -(cy + floatY));
+            if (mode == BTC) drawBtc(c, cx, cy + floatY, r);
+            else if (mode == ETH) drawEth(c, cx, cy + floatY, r);
+            else drawBnb(c, cx, cy + floatY, r);
             c.restore();
-            // Label under coin.
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(dark() ? 0xFFB9B0D8 : 0xFF5B5470);
-            p.setTextSize(dp(compact ? 10 : 12));
-            p.setFakeBoldText(true);
-            p.setTextAlign(Paint.Align.CENTER);
-            c.drawText(i == 0 ? "BTC" : i == 1 ? "ETH" : "BNB",
-                    cx, cy + coinR + dp(compact ? 12 : 16), p);
         }
         drawBurst(c);
     }
@@ -335,26 +322,21 @@ public class CoffeeTipView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        if (e.getAction() == MotionEvent.ACTION_UP && listener != null) {
+        // Claim the gesture on DOWN or Android never sends us the UP
+        // (the v0.6.1 copy bug).
+        if (e.getAction() == MotionEvent.ACTION_DOWN) {
+            return true;
+        }
+        if (e.getAction() == MotionEvent.ACTION_UP) {
             float x = e.getX(), y = e.getY();
-            String[] coins = {"BTC", "ETH", "BNB"};
-            for (int i = 0; i < 3; i++) {
-                RectF r = coinRects[i];
-                if (r != null && x >= r.left - dp(8) && x <= r.right + dp(8)
-                        && y >= r.top - dp(8)
-                        && y <= r.bottom + dp(20)) {
-                    burstAtCoin(i);
-                    listener.onCoin(coins[i]);
-                    performClick();
-                    return true;
+            if (x >= 0 && x <= getWidth() && y >= 0 && y <= getHeight()) {
+                burst();
+                if (listener != null && mode != CUP) {
+                    listener.onCoin(coinName());
                 }
-            }
-            if (cupRect.contains(x, y)) {
-                burstAtCoin(0);
-                listener.onCoin("BTC");
                 performClick();
-                return true;
             }
+            return true;
         }
         return super.onTouchEvent(e);
     }

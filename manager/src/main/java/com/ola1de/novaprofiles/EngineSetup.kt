@@ -45,6 +45,42 @@ object EngineSetup {
 
     private val main = Handler(Looper.getMainLooper())
     private val busy = AtomicBoolean(false)
+    @Volatile private var cancelled = false
+    @Volatile private var activeMdns: AdbMdns? = null
+
+    /**
+     * Android 17 gates local-network (mDNS pairing) access behind a
+     * runtime permission; Android 16 uses NEARBY_WIFI_DEVICES. The
+     * fork's own pairing tutorial requests this before starting
+     * discovery. v0.6.1's custom in-app pairing never did, so the OS
+     * intercepted discovery with an endless "Choose a device to
+     * connect" chooser and the pairing service was never found.
+     */
+    @JvmStatic
+    fun localNetworkPermission(): String? = when {
+        Build.VERSION.SDK_INT >= 37 -> "android.permission.ACCESS_LOCAL_NETWORK"
+        Build.VERSION.SDK_INT >= 36 -> Manifest.permission.NEARBY_WIFI_DEVICES
+        else -> null
+    }
+
+    @JvmStatic
+    fun hasLocalNetworkPermission(context: Context): Boolean {
+        val perm = localNetworkPermission() ?: return true
+        return context.checkSelfPermission(perm) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Cancel any in-flight pairing/start discovery. Always safe. */
+    @JvmStatic
+    fun cancel(context: Context) {
+        cancelled = true
+        try { activeMdns?.stop() } catch (e: Throwable) { }
+        activeMdns = null
+        busy.set(false)
+        try {
+            context.startService(AdbPairingService.stopIntent(context))
+        } catch (e: Throwable) { }
+    }
 
     /** True once this app has an ADB key stored (pairing was completed). */
     @JvmStatic
@@ -82,6 +118,14 @@ object EngineSetup {
      */
     @JvmStatic
     fun pairWithCode(context: Context, code: String, callback: Callback) {
+        if (!hasLocalNetworkPermission(context)) {
+            callback.onDone(false,
+                "Local-network permission wasn't allowed, so Android " +
+                "blocks finding the pairing service. Tap Set up engine " +
+                "and allow it, then try again.")
+            return
+        }
+        cancelled = false
         if (!busy.compareAndSet(false, true)) {
             callback.onDone(false, "Setup is already running — one moment.")
             return
@@ -89,7 +133,7 @@ object EngineSetup {
         val app = context.applicationContext
         callback.onProgress("Looking for the pairing service… keep the " +
             "“Pair device with pairing code” screen open.")
-        discover(app, AdbMdns.TLS_PAIRING, 60_000) { host, port, error ->
+        discover(app, AdbMdns.TLS_PAIRING, 90_000) { host, port, error ->
             if (error != null) {
                 busy.set(false)
                 callback.onDone(false, error)
@@ -134,6 +178,14 @@ object EngineSetup {
      */
     @JvmStatic
     fun startEngine(context: Context, callback: Callback) {
+        if (!hasLocalNetworkPermission(context)) {
+            callback.onDone(false,
+                "Local-network permission wasn't allowed, so Android " +
+                "blocks finding Wireless debugging. Tap Start engine " +
+                "and allow it, then try again.")
+            return
+        }
+        cancelled = false
         if (!busy.compareAndSet(false, true)) {
             callback.onDone(false, "Setup is already running — one moment.")
             return
@@ -144,7 +196,7 @@ object EngineSetup {
             Settings.Global.putInt(app.contentResolver, "adb_wifi_enabled", 1)
         }
         callback.onProgress("Starting the built-in engine…")
-        discover(app, AdbMdns.TLS_CONNECT, 45_000) { _, port, error ->
+        discover(app, AdbMdns.TLS_CONNECT, 90_000) { _, port, error ->
             if (error != null) {
                 busy.set(false)
                 callback.onDone(false, error)
@@ -206,19 +258,26 @@ object EngineSetup {
         val done = AtomicBoolean(false)
         lateinit var mdns: AdbMdns
         mdns = AdbMdns(context, serviceType) { pair ->
-            if (pair.second in 1..65535 && done.compareAndSet(false, true)) {
+            if (!cancelled && pair.second in 1..65535 &&
+                done.compareAndSet(false, true)) {
                 mdns.stop()
+                if (activeMdns === mdns) activeMdns = null
                 post { result(pair.first, pair.second, null) }
             }
         }
+        activeMdns = mdns
         mdns.start()
         main.postDelayed({
             if (done.compareAndSet(false, true)) {
                 mdns.stop()
-                result("", -1,
-                    "Couldn't find Wireless debugging on this phone. " +
-                    "Turn on Developer options → Wireless debugging, " +
-                    "stay on that screen, then try again.")
+                if (activeMdns === mdns) activeMdns = null
+                if (!cancelled) result("", -1,
+                    "Couldn't find Wireless debugging after 90 seconds. " +
+                    "Check: 1) Developer options → Wireless debugging " +
+                    "is ON, 2) you are on the “Pair device with pairing " +
+                    "code” screen, 3) Wi-Fi is on. Then tap Try again — " +
+                    "or use Pair via notification, which keeps searching " +
+                    "while Settings is open.")
             }
         }, timeoutMs)
     }

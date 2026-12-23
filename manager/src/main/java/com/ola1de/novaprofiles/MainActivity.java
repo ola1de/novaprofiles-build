@@ -73,6 +73,9 @@ public class MainActivity extends Activity {
     private List<ProfileSwitcher.Profile> profiles;
     private boolean discovering;
     private boolean busy;               // switching / creating / removing
+    private boolean busyCancellable;    // pairing / engine start
+    private boolean pairingWaiting;     // notification pairing search live
+    private Runnable pendingPermissionAction;
     private String busyText = "";
     private String errorText;           // plain words, home error card
     private ProfileSwitcher.Profile errorRetryTarget;
@@ -162,6 +165,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pairingWaiting && (EngineSetup.isPaired()
+                || (ShizukuClient.pingBinder()
+                        && ShizukuClient.checkSelfPermission()))) {
+            pairingWaiting = false;
+            if (EngineSetup.isPaired() && !ShizukuClient.pingBinder()) {
+                startEngineThen(null);
+                return;
+            }
+        }
         if (busy) return;
         if (awaitingPermission) {
             if (ShizukuClient.checkSelfPermission()) {
@@ -194,7 +206,13 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (page == PAGE_HOME) {
+        if (busy) {
+            // Back always escapes a busy/pairing screen (v0.6.2).
+            if (busyCancellable) EngineSetup.cancel(this);
+            busy = false;
+            busyCancellable = false;
+            showPage(PAGE_HOME);
+        } else if (page == PAGE_HOME) {
             super.onBackPressed();
         } else if (page == PAGE_MORE) {
             showPage(PAGE_HOME);
@@ -313,6 +331,19 @@ public class MainActivity extends Activity {
             s.setGravity(Gravity.CENTER);
             card.addView(s, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+            if (busyCancellable) {
+                TextView cancel = ui.pill(this, "Cancel", false);
+                cancel.setOnClickListener(v -> {
+                    EngineSetup.cancel(this);
+                    busy = false;
+                    busyCancellable = false;
+                    showPage(PAGE_HOME);
+                });
+                card.addView(cancel, Ui.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 16, this));
+            }
+            coffeeFooter();
             return;
         }
 
@@ -344,25 +375,73 @@ public class MainActivity extends Activity {
 
         boolean engineRunning = ShizukuClient.pingBinder()
                 && ShizukuClient.checkSelfPermission();
-        if (!engineRunning) {
+        if (pairingWaiting && !engineRunning) {
+            LinearLayout card = addCard(20);
+            card.addView(ui.text(this,
+                    "Pairing search is running. Open Wireless debugging "
+                            + "→ “Pair device with pairing code”, then type "
+                            + "the 6-digit code into the NovaProfiles "
+                            + "notification. Come back here when it says "
+                            + "paired.", 15, ui.ink, false));
+            TextView cancel = ui.pill(this, "Cancel pairing", false);
+            cancel.setOnClickListener(v -> {
+                EngineSetup.cancel(this);
+                pairingWaiting = false;
+                showPage(PAGE_HOME);
+            });
+            card.addView(cancel, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+        } else if (engineRunning && !EngineSetup.isBuiltInRunning()) {
+            // Fallback first: a running, granted external Shizuku is
+            // used immediately; built-in setup is optional, never forced.
+            LinearLayout card = addCard(20);
+            card.addView(ui.text(this,
+                    "Engine ready (via Shizuku) — switching works now. "
+                            + "Set up the built-in engine anytime to drop "
+                            + "the separate app.", 15, ui.ink, false));
+            if (!EngineSetup.isPaired()) {
+                TextView setup = ui.pill(this,
+                        "Set up built-in engine (optional)", false);
+                setup.setOnClickListener(v -> showSetupDialog(null));
+                card.addView(setup, Ui.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+            }
+        } else if (!engineRunning) {
             boolean paired = EngineSetup.isPaired();
             LinearLayout card = addCard(20);
             card.addView(ui.text(this, paired
                     ? "Built-in engine is off (it stops when the phone "
                             + "restarts). One tap starts it — no pairing "
                             + "needed again."
-                    : "One-time setup: NovaProfiles has its own built-in "
-                            + "engine — no separate Shizuku app needed. "
-                            + "Tap Set up, allow the pairing Android asks "
-                            + "for, and switching is ready.", 15, ui.ink, false));
+                    : probe.shizukuInstalled()
+                            ? "Shizuku is installed but not running. Open "
+                                    + "it and tap Start — switching then "
+                                    + "works as before. Or set up the "
+                                    + "built-in engine once and drop the "
+                                    + "separate app."
+                            : "One-time setup: NovaProfiles has its own "
+                                    + "built-in engine — no separate "
+                                    + "Shizuku app needed. Tap Set up, "
+                                    + "allow the pairing Android asks "
+                                    + "for, and switching is ready.",
+                    15, ui.ink, false));
+            if (!paired && probe.shizukuInstalled()) {
+                TextView open = ui.pill(this, "Open Shizuku", true);
+                open.setOnClickListener(v -> openShizuku());
+                card.addView(open, Ui.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+            }
             TextView start = ui.pill(this,
-                    paired ? "Start engine" : "Set up engine", true);
+                    paired ? "Start engine" : "Set up built-in engine",
+                    paired || !probe.shizukuInstalled());
             start.setOnClickListener(v -> {
                 if (paired) startEngineThen(null);
                 else showSetupDialog(null);
             });
             card.addView(start, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
         }
 
         for (ProfileSwitcher.Profile p : profiles) {
@@ -383,20 +462,78 @@ public class MainActivity extends Activity {
     }
 
     private void coffeeFooter() {
-        LinearLayout card = addCard(20);
-        CoffeeTipView coffee = new CoffeeTipView(this, true);
-        coffee.setOnCoinTap(this::copyCoin);
-        card.addView(coffee, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView line = ui.text(this,
-                "For Coffee (BTC): " + BTC, 11, ui.muted, false);
-        line.setGravity(Gravity.CENTER);
-        line.setTextIsSelectable(true);
-        line.setOnClickListener(v -> copyCoin("BTC"));
-        line.setOnLongClickListener(v -> { copyCoin("BTC"); return true; });
-        card.addView(line, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 4, this));
+        coffeeCard(true);
+    }
+
+    /** Organised coffee card: cup + title, one neat row per coin. */
+    private void coffeeCard(boolean compact) {
+        LinearLayout card = addCard(compact ? 20 : 14);
+        LinearLayout head = Ui.row(this);
+        head.addView(new CoffeeTipView(this, CoffeeTipView.CUP),
+                new LinearLayout.LayoutParams(Ui.dp(this, 56),
+                        Ui.dp(this, 56)));
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(Ui.dp(this, 14), 0, 0, 0);
+        titles.addView(ui.text(this, "Buy me a coffee", 19, ui.ink, true));
+        titles.addView(ui.text(this,
+                "Tap a row or Copy — the address copies instantly.",
+                13, ui.muted, false));
+        head.addView(titles, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(head);
+        coffeeRow(card, CoffeeTipView.BTC, "BTC", BTC, compact);
+        coffeeRow(card, CoffeeTipView.ETH, "ETH", ETH_BNB, compact);
+        coffeeRow(card, CoffeeTipView.BNB, "BNB", ETH_BNB, compact);
+    }
+
+    private void coffeeRow(LinearLayout card, int mode, String coin,
+            String address, boolean compact) {
+        LinearLayout row = Ui.row(this);
+        row.setBackground(ui.ripple(ui.chip, 18, this));
+        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 8),
+                Ui.dp(this, 12), Ui.dp(this, 8));
+        row.setClickable(true);
+        row.setFocusable(true);
+        Ui.pressScale(row);
+        CoffeeTipView icon = new CoffeeTipView(this, mode);
+        icon.setOnCoinTap(this::copyCoin);
+        int iconDp = compact ? 40 : 46;
+        row.addView(icon, new LinearLayout.LayoutParams(
+                Ui.dp(this, iconDp), Ui.dp(this, iconDp)));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0);
+        texts.addView(ui.text(this, coin, 16, ui.ink, true));
+        TextView addr = ui.text(this, shortAddress(address),
+                compact ? 12 : 13, ui.muted, false);
+        addr.setTypeface(android.graphics.Typeface.MONOSPACE);
+        addr.setSingleLine(true);
+        texts.addView(addr);
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView copy = ui.pill(this, "Copy", true);
+        copy.setOnClickListener(v -> {
+            icon.burst();
+            copyCoin(coin);
+        });
+        row.addView(copy);
+        row.setOnClickListener(v -> {
+            icon.burst();
+            copyCoin(coin);
+        });
+        row.setOnLongClickListener(v -> {
+            icon.burst();
+            copyCoin(coin);
+            return true;
+        });
+        card.addView(row, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+    }
+
+    private static String shortAddress(String a) {
+        if (a.length() <= 18) return a;
+        return a.substring(0, 8) + "…" + a.substring(a.length() - 8);
     }
 
     private void copyCoin(String coin) {
@@ -558,12 +695,79 @@ public class MainActivity extends Activity {
      * Not running → open Shizuku, action continues on return.
      * Not granted → request permission, action runs after grant.
      */
+    /**
+     * Android 17 local-network permission must be granted BEFORE any
+     * mDNS pairing/start discovery, or the OS traps discovery in an
+     * endless "Choose a device to connect" chooser (v0.6.1 bug; the
+     * fork's own tutorial requests it first). Notification permission
+     * rides along for the pairing notification.
+     */
+    private void withEnginePermissions(Runnable action) {
+        java.util.List<String> need = new java.util.ArrayList<>();
+        String local = EngineSetup.localNetworkPermission();
+        if (local != null && checkSelfPermission(local)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            need.add(local);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(
+                        "android.permission.POST_NOTIFICATIONS")
+                        != android.content.pm.PackageManager
+                                .PERMISSION_GRANTED) {
+            need.add("android.permission.POST_NOTIFICATIONS");
+        }
+        if (need.isEmpty()) {
+            action.run();
+            return;
+        }
+        pendingPermissionAction = action;
+        requestPermissions(need.toArray(new String[0]), 3002);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions,
+                grantResults);
+        if (requestCode != 3002) return;
+        Runnable action = pendingPermissionAction;
+        pendingPermissionAction = null;
+        if (EngineSetup.hasLocalNetworkPermission(this)) {
+            if (action != null) action.run();
+        } else {
+            showError("Local-network permission wasn't allowed, so "
+                    + "Android blocks finding Wireless debugging. "
+                    + "Tap Set up engine and allow it — or Settings → "
+                    + "Apps → NovaProfiles → Permissions → allow "
+                    + "Nearby devices / Local network.", null);
+        }
+    }
+
     private void ensureShizuku(Runnable action) {
         if (!ShizukuClient.pingBinder()) {
-            // Built-in engine: start it (pairing retained) or run the
-            // one-time setup, then continue the action automatically.
-            if (EngineSetup.isPaired()) startEngineThen(action);
-            else showSetupDialog(action);
+            if (EngineSetup.isPaired()) {
+                startEngineThen(action);
+            } else if (probe.shizukuInstalled()) {
+                // Fallback first: his proven Shizuku path is offered
+                // before built-in pairing is ever forced.
+                new AlertDialog.Builder(this)
+                        .setTitle("Engine is off")
+                        .setMessage("Shizuku is installed but not "
+                                + "running. Open it and tap Start, then "
+                                + "come back — switching continues by "
+                                + "itself. Or set up the built-in engine "
+                                + "once and drop the separate app.")
+                        .setPositiveButton("Open Shizuku", (d, w) -> {
+                            pendingAction = () -> ensureShizuku(action);
+                            openShizuku();
+                        })
+                        .setNeutralButton("Set up built-in",
+                                (d, w) -> showSetupDialog(action))
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            } else {
+                showSetupDialog(action);
+            }
             return;
         }
         if (!ShizukuClient.checkSelfPermission()) {
@@ -615,7 +819,12 @@ public class MainActivity extends Activity {
 
     /** Start built-in engine, then run action (or refresh home). */
     private void startEngineThen(Runnable action) {
+        withEnginePermissions(() -> startEngineNow(action));
+    }
+
+    private void startEngineNow(Runnable action) {
         setBusy("Starting engine…");
+        busyCancellable = true;
         EngineSetup.startEngine(this, new EngineSetup.Callback() {
             @Override public void onProgress(String message) {
                 busyText = message;
@@ -623,6 +832,7 @@ public class MainActivity extends Activity {
             }
             @Override public void onDone(boolean success, String message) {
                 busy = false;
+                busyCancellable = false;
                 if (success) {
                     Toast.makeText(MainActivity.this, message,
                             Toast.LENGTH_SHORT).show();
@@ -636,7 +846,13 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** One-time pairing dialog: code typed only on this phone. */
+    /**
+     * One-time pairing. Primary route is the fork-proven one: pairing
+     * search runs in a foreground service, user opens Wireless
+     * debugging and types the code into the notification while
+     * Settings stays in front. In-app code entry is secondary.
+     * Permissions are requested first (Android 17 chooser trap).
+     */
     private void showSetupDialog(Runnable action) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -645,80 +861,86 @@ public class MainActivity extends Activity {
         box.addView(ui.text(this,
                 "Android requires one permission before NovaProfiles' "
                         + "built-in engine can switch profiles: pairing "
-                        + "with Wireless debugging. It takes under a "
-                        + "minute and is remembered.\n\n"
-                        + "1. Tap “Open Wireless debugging” below and turn "
-                        + "it on (Developer options must be on).\n"
-                        + "2. Tap “Pair device with pairing code” there — "
-                        + "a 6-digit code appears.\n"
-                        + "3. Come back here, type the code, tap Pair & "
-                        + "start. The engine starts by itself.",
+                        + "with Wireless debugging. Under a minute, "
+                        + "remembered after.\n\n"
+                        + "1. Tap “Pair via notification” — allow the "
+                        + "permissions Android asks for.\n"
+                        + "2. Wireless debugging opens: turn it on, tap "
+                        + "“Pair device with pairing code”.\n"
+                        + "3. Type the 6-digit code into the NovaProfiles "
+                        + "notification (swipe down). Engine starts by "
+                        + "itself — come back here.",
                 14, ui.muted, false));
         final EditText code = new EditText(this);
-        code.setHint("6-digit pairing code");
+        code.setHint("Or type the 6-digit code here instead");
         code.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         box.addView(code, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
-        new AlertDialog.Builder(this)
+        final AlertDialog[] holder = new AlertDialog[1];
+        TextView pairHere = ui.pill(this, "Pair with code here instead",
+                false);
+        pairHere.setOnClickListener(v -> {
+            String c = code.getText().toString().trim();
+            if (c.length() < 6) {
+                Toast.makeText(this,
+                        "Type the 6-digit code from Wireless debugging "
+                                + "first — keep that screen open.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (holder[0] != null) holder[0].dismiss();
+            withEnginePermissions(() -> pairInApp(c, action));
+        });
+        box.addView(pairHere, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        holder[0] = new AlertDialog.Builder(this)
                 .setTitle("Set up built-in engine")
                 .setView(box)
-                .setPositiveButton("Pair & start", (d, w) -> {
-                    String c = code.getText().toString().trim();
-                    if (c.length() < 6) {
-                        Toast.makeText(this,
-                                "Type the 6-digit code from Wireless "
-                                        + "debugging first.",
-                                Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    setBusy("Pairing…");
-                    EngineSetup.pairWithCode(this, c,
-                            new EngineSetup.Callback() {
-                        @Override public void onProgress(String message) {
-                            busyText = message;
-                            if (page == PAGE_HOME) showPage(PAGE_HOME);
-                        }
-                        @Override public void onDone(boolean success,
-                                String message) {
-                            busy = false;
-                            if (success) {
-                                Toast.makeText(MainActivity.this, message,
-                                        Toast.LENGTH_SHORT).show();
-                                refreshProfilesAsync();
-                                if (action != null) ensureShizuku(action);
-                                else showPage(PAGE_HOME);
-                            } else {
-                                showError(message, null);
-                            }
-                        }
-                    });
-                })
-                .setNeutralButton("Open Wireless debugging", (d, w) -> {
-                    EngineSetup.openWirelessDebugging(this);
-                    Toast.makeText(this,
-                            "Turn on Wireless debugging, tap “Pair device "
-                                    + "with pairing code”, note the code, "
-                                    + "then come back and tap Set up engine.",
-                            Toast.LENGTH_LONG).show();
-                })
-                .setNegativeButton("Use notification instead", (d, w) -> {
-                    if (android.os.Build.VERSION.SDK_INT >= 33
-                            && checkSelfPermission(
-                                    "android.permission.POST_NOTIFICATIONS")
-                                    != android.content.pm.PackageManager
-                                            .PERMISSION_GRANTED) {
-                        requestPermissions(new String[]{
-                                "android.permission.POST_NOTIFICATIONS"}, 3001);
-                    }
-                    EngineSetup.startPairingNotification(this);
-                    EngineSetup.openWirelessDebugging(this);
-                    Toast.makeText(this,
-                            "In Wireless debugging tap “Pair device with "
-                                    + "pairing code”, then type the code "
-                                    + "into the NovaProfiles notification.",
-                            Toast.LENGTH_LONG).show();
-                })
+                .setPositiveButton("Pair via notification", (d, w) ->
+                        withEnginePermissions(() -> {
+                            pairingWaiting = true;
+                            EngineSetup.startPairingNotification(this);
+                            EngineSetup.openWirelessDebugging(this);
+                            Toast.makeText(this,
+                                    "Turn on Wireless debugging → “Pair "
+                                            + "device with pairing code”, "
+                                            + "then type the code into "
+                                            + "the NovaProfiles "
+                                            + "notification.",
+                                    Toast.LENGTH_LONG).show();
+                            showPage(PAGE_HOME);
+                        }))
+                .setNeutralButton("Open Wireless debugging", (d, w) ->
+                        EngineSetup.openWirelessDebugging(this))
+                .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void pairInApp(String c, Runnable action) {
+        setBusy("Looking for the pairing service… keep the “Pair device "
+                + "with pairing code” screen open in Settings, or Cancel "
+                + "and use Pair via notification.");
+        busyCancellable = true;
+        EngineSetup.pairWithCode(this, c, new EngineSetup.Callback() {
+            @Override public void onProgress(String message) {
+                busyText = message;
+                if (page == PAGE_HOME) showPage(PAGE_HOME);
+            }
+            @Override public void onDone(boolean success, String message) {
+                busy = false;
+                busyCancellable = false;
+                if (success) {
+                    pairingWaiting = false;
+                    Toast.makeText(MainActivity.this, message,
+                            Toast.LENGTH_SHORT).show();
+                    refreshProfilesAsync();
+                    if (action != null) ensureShizuku(action);
+                    else showPage(PAGE_HOME);
+                } else {
+                    showError(message, null);
+                }
+            }
+        });
     }
 
     private void openShizuku() {
@@ -749,7 +971,8 @@ public class MainActivity extends Activity {
                 () -> {
                     if (EngineSetup.isPaired() && !engineOk) {
                         startEngineThen(null);
-                    } else if (!EngineSetup.isPaired()) {
+                    } else if (!EngineSetup.isPaired()
+                            && !EngineSetup.isBuiltInRunning()) {
                         showSetupDialog(null);
                     } else {
                         Toast.makeText(this,
@@ -1947,7 +2170,7 @@ public class MainActivity extends Activity {
     }
 
     private void pageAbout() {
-        header("About", "NovaProfiles v0.6.0 — self-contained one-click profiles.", false);
+        header("About", "NovaProfiles v0.6.2 — self-contained one-click profiles.", false);
         LinearLayout card = addCard(20);
         card.addView(ui.text(this,
                 "Real phone profiles for Galaxy phones: tap a card, the "
@@ -1977,37 +2200,16 @@ public class MainActivity extends Activity {
                 Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
 
+        coffeeCard(false);
         LinearLayout credits = addCard(14);
-        CoffeeTipView coffee = new CoffeeTipView(this, false);
-        coffee.setOnCoinTap(this::copyCoin);
-        credits.addView(coffee, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
         credits.addView(ui.text(this,
                 "Built by Omotoso Omotayo Olawande — github.com/ola1de",
-                15, ui.ink, true),
-                Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
-        String[][] tips = {
-                {"BTC", "For Coffee (BTC): " + BTC},
-                {"ETH", "ETH: " + ETH_BNB},
-                {"BNB", "BNB: " + ETH_BNB},
-        };
-        for (String[] tip : tips) {
-            TextView line = ui.text(this, tip[1], 12, ui.muted, false);
-            line.setTextIsSelectable(true);
-            line.setOnClickListener(v -> copyCoin(tip[0]));
-            line.setOnLongClickListener(v -> {
-                copyCoin(tip[0]);
-                return true;
-            });
-            credits.addView(line, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
-        }
+                15, ui.ink, true));
         credits.addView(ui.text(this,
-                "Tap the cup or a coin to copy its address.",
+                "For Coffee (BTC): " + BTC
+                        + "\nETH/BNB: " + ETH_BNB,
                 12, ui.muted, false),
                 Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
     }
 }
