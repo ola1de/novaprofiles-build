@@ -29,10 +29,10 @@ public class LockService extends Service {
     private final BroadcastReceiver screenOff = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())
-                    && AppLock.relockMode(context)
-                            == AppLock.RELOCK_SCREEN_OFF) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                // Screen off ALWAYS relocks, every mode (v0.7.1).
                 AppLock.relockAll();
+                AppLock.hideCover();
             }
         }
     };
@@ -133,15 +133,42 @@ public class LockService extends Service {
             AppLock.onForeground(this, fg);
         }
         if (AppLock.needsUnlock(this, fg)
-                && !fg.equals(gateShowingFor)) {
-            gateShowingFor = fg;
+                && !fg.equals(AppLock.gateOpenFor)) {
+            // No re-gate delay window (Home/Recents bypass).
+            AppLock.showCover(this);
             Intent i = new Intent(this, LockActivity.class);
             i.putExtra("pkg", fg);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             startActivity(i);
-            handler.postDelayed(() -> gateShowingFor = "", 3000);
+        }
+        // Accessibility-off detection: warn in the ongoing
+        // notification; Usage poll keeps enforcing meanwhile.
+        if (!AppLock.hasAccessibility(this)
+                && !AppLock.locked(this).isEmpty()) {
+            NotificationManager nm =
+                    getSystemService(NotificationManager.class);
+            if (nm != null) {
+                nm.notify(7101, new Notification.Builder(this, "applock")
+                        .setContentTitle("⚠ App Lock watcher is off")
+                        .setContentText("Accessibility was turned off. "
+                                + "Tap to re-enable NovaProfiles App "
+                                + "Lock.")
+                        .setSmallIcon(android.R.drawable.ic_lock_lock)
+                        .setOngoing(true)
+                        .setContentIntent(android.app.PendingIntent
+                                .getActivity(this, 71,
+                                        new Intent(android.provider
+                                                .Settings
+                                                .ACTION_ACCESSIBILITY_SETTINGS)
+                                                .addFlags(Intent
+                                                        .FLAG_ACTIVITY_NEW_TASK),
+                                        android.app.PendingIntent
+                                                .FLAG_UPDATE_CURRENT
+                                                | android.app.PendingIntent
+                                                        .FLAG_IMMUTABLE))
+                        .build());
+            }
         }
     }
 }

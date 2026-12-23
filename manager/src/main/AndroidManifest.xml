@@ -144,7 +144,10 @@
             android:exported="false"
             android:theme="@style/Theme.NovaProfiles"
             android:excludeFromRecents="true"
-            android:launchMode="singleTop"
+            android:autoRemoveFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.ola1de.novaprofiles.lock"
+            android:launchMode="singleInstance"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode" />
         <!-- App Lock primary watcher: instant foreground detection.
              Reads only the foreground package name, no content. -->

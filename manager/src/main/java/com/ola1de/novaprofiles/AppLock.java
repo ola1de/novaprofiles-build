@@ -182,6 +182,79 @@ final class AppLock {
     static void relockAll() {
         unlockedAt.clear();
         leftAt.clear();
+        lastForeground = "";
+    }
+
+    /**
+     * Gate abandoned without unlocking (Back/Home/recents swipe):
+     * session for that app is invalidated and foreground memory
+     * cleared, so re-entry via Recents/launcher/notification
+     * re-gates instantly. (v0.7.1 Back/Home bypass fix.)
+     */
+    static void gateAbandoned(String pkg) {
+        unlockedAt.remove(pkg);
+        leftAt.remove(pkg);
+        if (pkg.equals(gateOpenFor)) gateOpenFor = "";
+        lastForeground = "";
+        hideCover();
+    }
+
+    /** Protect Settings (accessibility/app-info pages) while any
+     *  app is locked and a PIN exists — top-lock behaviour. */
+    static boolean sessionActive(String pkg) {
+        return unlockedAt.containsKey(pkg);
+    }
+
+    static boolean protectSettings(Context c) {
+        return prefs(c).getBoolean("protect_settings", true)
+                && hasPin(c) && !locked(c).isEmpty();
+    }
+
+    // ---- instant overlay cover (race / split-screen seal) ----
+    private static android.view.View coverView;
+    private static android.view.WindowManager coverWm;
+
+    /** Full-screen opaque cover shown the instant a locked app
+     *  foregrounds, before the gate activity draws. Blocks touches
+     *  and hides content in split-screen/pop-up too. */
+    static void showCover(Context c) {
+        try {
+            if (!Settings.canDrawOverlays(c) || coverView != null) return;
+            android.widget.TextView v = new android.widget.TextView(c);
+            v.setText("🔒");
+            v.setTextSize(54);
+            v.setGravity(android.view.Gravity.CENTER);
+            v.setBackgroundColor(0xFF14101F);
+            v.setTextColor(0xFFFFFFFF);
+            android.view.WindowManager.LayoutParams lp =
+                    new android.view.WindowManager.LayoutParams(
+                            android.view.WindowManager.LayoutParams
+                                    .MATCH_PARENT,
+                            android.view.WindowManager.LayoutParams
+                                    .MATCH_PARENT,
+                            android.view.WindowManager.LayoutParams
+                                    .TYPE_APPLICATION_OVERLAY,
+                            android.view.WindowManager.LayoutParams
+                                    .FLAG_LAYOUT_IN_SCREEN,
+                            android.graphics.PixelFormat.OPAQUE);
+            coverWm = (android.view.WindowManager)
+                    c.getSystemService(Context.WINDOW_SERVICE);
+            coverWm.addView(v, lp);
+            coverView = v;
+        } catch (Exception ignored) {
+            coverView = null;
+        }
+    }
+
+    static void hideCover() {
+        try {
+            if (coverView != null && coverWm != null) {
+                coverWm.removeView(coverView);
+            }
+        } catch (Exception ignored) {
+        }
+        coverView = null;
+        coverWm = null;
     }
 
     static boolean hasAccessibility(Context c) {

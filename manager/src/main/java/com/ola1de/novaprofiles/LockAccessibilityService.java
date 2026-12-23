@@ -13,8 +13,6 @@ import android.view.accessibility.AccessibilityEvent;
 public class LockAccessibilityService extends AccessibilityService {
 
     private static volatile LockAccessibilityService instance;
-    private String gateFor = "";
-    private long gateAt;
 
     static boolean isEnabled() {
         return instance != null;
@@ -58,17 +56,30 @@ public class LockAccessibilityService extends AccessibilityService {
                 && cls.contains("LockActivity")) {
             return;
         }
+        // Settings protection: accessibility/app-info pages are the
+        // classic disable-the-lock route.
+        boolean settingsGate = pkg.equals("com.android.settings")
+                && !AppLock.sessionActive(pkg)
+                && AppLock.protectSettings(this)
+                && (cls.toLowerCase(java.util.Locale.US)
+                        .contains("accessib")
+                        || cls.toLowerCase(java.util.Locale.US)
+                                .contains("appinfo")
+                        || cls.toLowerCase(java.util.Locale.US)
+                                .contains("installedapp"));
         AppLock.onForeground(this, pkg);
-        if (!AppLock.needsUnlock(this, pkg)) return;
-        long now = System.currentTimeMillis();
-        if (pkg.equals(gateFor) && now - gateAt < 2500) return;
-        gateFor = pkg;
-        gateAt = now;
+        if (!settingsGate && !AppLock.needsUnlock(this, pkg)) {
+            if (!pkg.equals(AppLock.gateOpenFor)) AppLock.hideCover();
+            return;
+        }
+        if (pkg.equals(AppLock.gateOpenFor)) return;
+        // NO debounce: the old 2.5s gateFor window was the
+        // Home -> Recents quick re-entry bypass.
+        AppLock.showCover(this);
         Intent i = new Intent(this, LockActivity.class);
         i.putExtra("pkg", pkg);
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         try {
             startActivity(i);
         } catch (Exception ignored) {

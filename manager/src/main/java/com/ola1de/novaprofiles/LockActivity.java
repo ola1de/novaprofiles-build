@@ -44,6 +44,16 @@ public class LockActivity extends Activity {
         testMode = getIntent() != null
                 && getIntent().getBooleanExtra("test", false);
         AppLock.gateOpenFor = pkg;
+        // No recents thumbnail / screenshot of the gate, ever.
+        getWindow().addFlags(android.view.WindowManager.LayoutParams
+                .FLAG_SECURE);
+        // Predictive-back gesture consumed by the same handler.
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher
+                            .PRIORITY_OVERLAY,
+                    this::abandonToHome);
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -232,6 +242,7 @@ public class LockActivity extends Activity {
         done = true;
         AppLock.markUnlocked(pkg);
         AppLock.gateOpenFor = "";
+        AppLock.hideCover();
         if (testMode || pkg.equals(getPackageName())) {
             Intent i = new Intent(this, MainActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
@@ -245,9 +256,10 @@ public class LockActivity extends Activity {
         Intent launch = getPackageManager()
                 .getLaunchIntentForPackage(pkg);
         if (launch != null) {
+            // Existing task to front, state intact — never
+            // NovaProfiles, never reset to the app's home tab.
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             try {
                 startActivity(launch);
             } catch (Exception e) {
@@ -256,7 +268,37 @@ public class LockActivity extends Activity {
                         Toast.LENGTH_LONG).show();
             }
         }
+        overridePendingTransition(0, 0);
         finish();
+    }
+
+    /** Back/Home/recents abandon: session invalidated, go Home,
+     *  locked app task stays covered behind a fresh gate. */
+    private void abandonToHome() {
+        if (done) return;
+        done = true;
+        AppLock.gateAbandoned(pkg);
+        Intent home = new Intent(Intent.ACTION_MAIN);
+        home.addCategory(Intent.CATEGORY_HOME);
+        home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try { startActivity(home); } catch (Exception ignored) {}
+        overridePendingTransition(0, 0);
+        finishAndRemoveTask();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        // Home gesture / recents / notification shade exit.
+        super.onUserLeaveHint();
+        if (!done) abandonToHome();
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean inMultiWindow) {
+        super.onMultiWindowModeChanged(inMultiWindow);
+        // Split-screen/pop-up must not expose the locked app beside
+        // the gate: abandon to Home, re-gate on re-entry.
+        if (inMultiWindow && !done) abandonToHome();
     }
 
     @Override
@@ -268,11 +310,6 @@ public class LockActivity extends Activity {
     @Override
     public void onBackPressed() {
         // Never fall through into the locked app.
-        AppLock.gateOpenFor = "";
-        Intent home = new Intent(Intent.ACTION_MAIN);
-        home.addCategory(Intent.CATEGORY_HOME);
-        home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(home);
-        finish();
+        abandonToHome();
     }
 }
