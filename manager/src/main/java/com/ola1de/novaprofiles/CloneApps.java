@@ -131,21 +131,127 @@ final class CloneApps {
         return spaceHandle(c) != null;
     }
 
-    /** Packages installed inside Clone Space (shell-verified). */
+    /**
+     * Packages with a launcher entry inside Clone Space, via
+     * LauncherApps. Shell cannot do this: uid 2000 gets
+     * "Shell does not have permission to access user 10" for every
+     * pm command against a managed profile (proven 23 Dec 2026,
+     * com.facebook.aura log) — so shell-into-Clone-Space cloning
+     * was never viable. Cloning is handed to the NovaClone agent
+     * inside Clone Space, which installs as profile owner
+     * (DPM.installExistingPackage, the Shelter/Island mechanism).
+     */
     static Set<String> clonedPackages(Context c, int spaceId) {
         Set<String> out = new HashSet<>();
-        if (spaceId <= 0) return out;
-        ShellProbe.Result r = ShellProbe.runCommand(
-                "pm list packages clone space", 30_000,
-                "pm", "list", "packages", "--user",
-                String.valueOf(spaceId));
-        if (r.ok()) {
-            for (String line : r.stdout.split("\n")) {
-                line = line.trim();
-                if (line.startsWith("package:")) {
-                    out.add(line.substring("package:".length()).trim());
+        UserHandle space = spaceHandle(c);
+        if (space == null) return out;
+        try {
+            for (LauncherActivityInfo info
+                    : launcher(c).getActivityList(null, space)) {
+                out.add(info.getComponentName().getPackageName());
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static final String NOVACLONE_PKG = "com.ola1de.novaclone";
+    static final int NOVACLONE_AGENT_MIN = 3; // v0.2.0 clone agent
+
+    /** NovaClone versionCode in Owner, or -1 if not installed. */
+    static int novaCloneVersion(Context c) {
+        try {
+            return c.getPackageManager()
+                    .getPackageInfo(NOVACLONE_PKG, 0).versionCode;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    static boolean agentReady(Context c) {
+        return novaCloneVersion(c) >= NOVACLONE_AGENT_MIN
+                && spaceExists(c);
+    }
+
+    /**
+     * Hand a clone request to the NovaClone agent inside Clone
+     * Space via cross-profile intent (filter added by NovaClone as
+     * profile owner at provisioning). First time, Clone Space shows
+     * a consent dialog (Allow once / Always allow). Returns null
+     * when dispatched, else a plain reason.
+     */
+    static String sendCloneToAgent(Context c, String pkg, String label,
+                                   StringBuilder log) {
+        log.append("== Clone ").append(pkg)
+                .append(" via NovaClone agent in Clone Space ==\n");
+        log.append("NovaClone versionCode: ")
+                .append(novaCloneVersion(c)).append("\n");
+        try {
+            Intent i = new Intent("com.ola1de.novaclone.action.CLONE");
+            i.setPackage(NOVACLONE_PKG);
+            i.addCategory(Intent.CATEGORY_DEFAULT);
+            i.putExtra("pkg", pkg);
+            i.putExtra("label", label);
+            i.putExtra("source", "novaprofiles");
+            StringBuilder lp = new StringBuilder();
+            ArrayList<String> paths = apkPathList(c, pkg, lp);
+            log.append(lp);
+            i.putStringArrayListExtra("apk_paths", paths);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+            log.append("Cross-profile intent dispatched. Clone Space "
+                    + "agent installs as profile owner; approve Allow "
+                    + "there if asked.\n");
+            return null;
+        } catch (Exception e) {
+            log.append("Dispatch failed: ").append(e).append("\n");
+            return "Could not reach the NovaClone agent inside Clone "
+                    + "Space: " + e.getMessage()
+                    + ". Update NovaClone to v0.2.0, open it once "
+                    + "inside Clone Space (badged icon), then retry.";
+        }
+    }
+
+    static String sendRemoveToAgent(Context c, String pkg, String label,
+                                    StringBuilder log) {
+        log.append("== Remove clone ").append(pkg)
+                .append(" via NovaClone agent ==\n");
+        try {
+            Intent i = new Intent(
+                    "com.ola1de.novaclone.action.REMOVE_CLONE");
+            i.setPackage(NOVACLONE_PKG);
+            i.addCategory(Intent.CATEGORY_DEFAULT);
+            i.putExtra("pkg", pkg);
+            i.putExtra("label", label);
+            i.putExtra("source", "novaprofiles");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+            return null;
+        } catch (Exception e) {
+            log.append("Dispatch failed: ").append(e).append("\n");
+            return "Could not reach the NovaClone agent: "
+                    + e.getMessage();
+        }
+    }
+
+    static ArrayList<String> apkPathList(Context ctx, String pkg,
+                                         StringBuilder log) {
+        ArrayList<String> out = new ArrayList<>();
+        try {
+            ApplicationInfo ai = ctx.getPackageManager()
+                    .getApplicationInfo(pkg, 0);
+            if (ai.sourceDir != null) out.add(ai.sourceDir);
+            if (ai.splitSourceDirs != null) {
+                for (String sp : ai.splitSourceDirs) {
+                    if (sp != null) out.add(sp);
                 }
             }
+            log.append("APK files: ").append(out.size()).append("\n");
+            for (String path : out) log.append("  ").append(path)
+                    .append("\n");
+        } catch (Exception e) {
+            log.append("APK paths unreadable: ")
+                    .append(e.getMessage()).append("\n");
         }
         return out;
     }

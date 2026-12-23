@@ -2311,14 +2311,32 @@ public class MainActivity extends Activity {
         boolean space = CloneApps.spaceExists(this);
         intro.addView(ui.text(this, space
                 ? "Clones live in Clone Space with their own account "
-                        + "and data, badged icon, native speed. If "
-                        + "Android refuses the easy route, NovaProfiles "
-                        + "force-installs the app's real base + split "
-                        + "APKs into Clone Space and verifies it."
+                        + "and data, badged icon, native speed. "
+                        + "Android only lets the Clone Space owner "
+                        + "(NovaClone) install clones there, so "
+                        + "NovaProfiles hands each clone to the "
+                        + "NovaClone agent inside Clone Space — "
+                        + "approve Allow there once if asked."
                 : "Clone Space isn't set up yet. One tap creates it "
                         + "(Android's own setup screen), then cloning "
                         + "is instant.",
                 14, ui.muted, false));
+        if (space && !CloneApps.agentReady(this)) {
+            int nv = CloneApps.novaCloneVersion(this);
+            intro.addView(ui.text(this, nv < 0
+                    ? "⚠ NovaClone isn't installed. Install "
+                            + "NovaClone v0.2.0 (the Clone Space "
+                            + "owner) — cloning runs through its "
+                            + "agent inside Clone Space."
+                    : "⚠ NovaClone needs updating to v0.2.0 "
+                            + "(clone agent). Install the new "
+                            + "NovaClone .apk over the old one — it "
+                            + "updates inside Clone Space too — then "
+                            + "clone again.",
+                    13, ui.amber, true), Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        }
         if (!space) {
             TextView setup = ui.pill(this, "Set up Clone Space", true);
             setup.setOnClickListener(v -> {
@@ -2347,17 +2365,10 @@ public class MainActivity extends Activity {
         if (!space) return;
         searchField(PAGE_CLONE, this::renderCloneList);
         ensurePicker(this::renderCloneList);
-        if (engineReady && clonedPkgs == null) {
-            ensureShizuku(() -> new Thread(() -> {
-                int id = CloneApps.spaceUserId(this);
-                java.util.Set<String> cloned =
-                        CloneApps.clonedPackages(this, id);
-                runOnUiThread(() -> {
-                    cloneSpaceId = id;
-                    clonedPkgs = cloned;
-                    renderCloneList();
-                });
-            }).start());
+        if (clonedPkgs == null) {
+            // LauncherApps, not shell: shell cannot access user 10.
+            clonedPkgs = CloneApps.clonedPackages(this, -1);
+            renderCloneList();
         }
     }
 
@@ -2410,7 +2421,7 @@ public class MainActivity extends Activity {
             badges.addView(ui.badge(this, cloned
                     ? "In Clone Space ✓"
                     : clonedPkgs == null
-                            ? "Clone status unknown (engine off)"
+                            ? "Clone status loading"
                             : "Not cloned yet",
                     cloned ? ui.green : ui.muted,
                     cloned ? ui.greenSoft : ui.chip));
@@ -2457,23 +2468,16 @@ public class MainActivity extends Activity {
                                 + "Clone Space are deleted. Your "
                                 + "original " + e.label + " and its "
                                 + "data are not touched.")
-                        .setPositiveButton("Remove clone", (d, w) ->
-                                ensureShizuku(() -> {
-                            setBusy("Removing clone…");
-                            new Thread(() -> {
-                                String err = CloneApps.removeClone(
-                                        cloneSpaceId, e.pkg, cloneLog);
-                                runOnUiThread(() -> {
-                                    busy = false;
-                                    clonedPkgs = null;
-                                    cloneResults.remove(e.pkg);
-                                    Toast.makeText(this, err == null
-                                            ? "Clone removed" : err,
-                                            Toast.LENGTH_LONG).show();
-                                    showPage(PAGE_CLONE);
-                                });
-                            }).start();
-                        }))
+                        .setPositiveButton("Remove clone", (d, w) -> {
+                            String err = CloneApps.sendRemoveToAgent(
+                                    this, e.pkg, e.label, cloneLog);
+                            clonedPkgs = null;
+                            Toast.makeText(this, err == null
+                                    ? "Confirm removal inside Clone "
+                                            + "Space"
+                                    : err, Toast.LENGTH_LONG).show();
+                            showPage(PAGE_CLONE);
+                        })
                         .setNegativeButton("Cancel", null)
                         .show());
                 LinearLayout.LayoutParams lp2 =
@@ -2489,25 +2493,53 @@ public class MainActivity extends Activity {
     }
 
     private void cloneApp(Apps.Entry e) {
-        ensureShizuku(() -> {
-            setBusy("Force-cloning " + e.label + "…");
-            new Thread(() -> {
-                int id = cloneSpaceId > 0 ? cloneSpaceId
-                        : CloneApps.spaceUserId(this);
-                CloneApps.CloneResult res =
-                        CloneApps.forceClone(this, id, e.pkg, cloneLog);
-                runOnUiThread(() -> {
-                    busy = false;
-                    cloneSpaceId = id;
-                    clonedPkgs = null;
-                    cloneResults.put(e.pkg, res.ok
-                            ? "✓ " + res.message + " (" + res.route + ")"
-                            : "✗ " + res.message);
-                    showPage(PAGE_CLONE);
-                    cloneResultDialog(e, res);
-                });
-            }).start();
-        });
+        if (!CloneApps.agentReady(this)) {
+            int nv = CloneApps.novaCloneVersion(this);
+            CloneApps.CloneResult res = new CloneApps.CloneResult();
+            res.ok = false;
+            res.canTryDemo = true;
+            res.message = nv < 0
+                    ? "NovaClone (Clone Space owner) isn't installed. "
+                            + "Install NovaClone v0.2.0 first — its "
+                            + "agent inside Clone Space does the "
+                            + "cloning."
+                    : "NovaClone needs updating to v0.2.0 (clone "
+                            + "agent). Install it over the old one, "
+                            + "then tap Clone again.";
+            cloneResults.put(e.pkg, "✗ " + res.message);
+            cloneResultDialog(e, res);
+            return;
+        }
+        String err = CloneApps.sendCloneToAgent(this, e.pkg, e.label,
+                cloneLog);
+        clonedPkgs = null;
+        if (err == null) {
+            cloneResults.put(e.pkg,
+                    "⏳ Sent to Clone Space agent — approve Allow "
+                            + "there if asked, then Open clone.");
+            new AlertDialog.Builder(this)
+                    .setTitle("Cloning " + e.label + "…")
+                    .setMessage("The NovaClone agent inside Clone "
+                            + "Space is installing the clone as "
+                            + "profile owner. First time it asks "
+                            + "consent — tap Always allow "
+                            + "NovaProfiles. If Android asks Allow, "
+                            + "tap it (one tap inside Clone Space). "
+                            + "Then come back and tap Open clone.")
+                    .setPositiveButton("Done", (d, w) ->
+                            showPage(PAGE_CLONE))
+                    .setNeutralButton("Copy Clone log", (d, w) ->
+                            copyText("Clone log", cloneLog.toString(),
+                                    "Clone log copied"))
+                    .show();
+        } else {
+            CloneApps.CloneResult res = new CloneApps.CloneResult();
+            res.ok = false;
+            res.canTryDemo = true;
+            res.message = err;
+            cloneResults.put(e.pkg, "✗ " + err);
+            cloneResultDialog(e, res);
+        }
     }
 
     private void cloneResultDialog(Apps.Entry e,
