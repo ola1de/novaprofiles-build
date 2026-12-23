@@ -167,6 +167,24 @@ public class MainActivity extends Activity {
         refreshProfilesAsync();
         handleToggleIntent(getIntent());
         handleCloneIntent(getIntent());
+        handleReturnIntent(getIntent());
+    }
+
+    /** Notification tap after reboot: go back to that profile. */
+    private void handleReturnIntent(Intent intent) {
+        if (intent == null) return;
+        int id = intent.getIntExtra("return_profile_id", -1);
+        if (id <= 0 || CreationProbe.isProtectedId(id)) return;
+        intent.removeExtra("return_profile_id");
+        for (ProfileSwitcher.Profile prof : profiles) {
+            if (prof.id == id && prof.isDemo()) {
+                switchTo(prof);
+                return;
+            }
+        }
+        switchTo(new ProfileSwitcher.Profile(id,
+                ProfileSwitcher.rebootProfileName(this),
+                SwitchProbe.FLAG_FULL | SwitchProbe.FLAG_DEMO, false));
     }
 
     @Override
@@ -175,6 +193,7 @@ public class MainActivity extends Activity {
         setIntent(intent);
         handleToggleIntent(intent);
         handleCloneIntent(intent);
+        handleReturnIntent(intent);
     }
 
     /** Owner-verified ping from in-profile agent / notification. */
@@ -559,6 +578,7 @@ public class MainActivity extends Activity {
         for (ProfileSwitcher.Profile p : profiles) {
             profileCard(p, me);
         }
+        stayAfterRebootCard(me);
 
         if (profiles.size() < 2) {
             LinearLayout card = addCard(16);
@@ -572,6 +592,82 @@ public class MainActivity extends Activity {
         }
         featureGrid();
         coffeeFooter();
+    }
+
+    /**
+     * v0.9.1: stay in profile after reboot (default on). Android
+     * always boots to Owner; after the first unlock NovaProfiles
+     * starts the engine and switches back to the profile you were
+     * in. Switching back to Owner yourself clears that.
+     */
+    private void stayAfterRebootCard(int me) {
+        if (me != 0) return;
+        boolean on = ProfileSwitcher.stayAfterReboot(this);
+        LinearLayout card = addCard(16);
+        LinearLayout row = Ui.row(this);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(ui.text(this, "Stay in profile after reboot",
+                16, ui.ink, true));
+        texts.addView(ui.text(this, on
+                ? "On — restart the phone and, after you unlock "
+                        + "Owner, NovaProfiles takes you back to the "
+                        + "profile you were in."
+                : "Off — after a restart the phone stays on Owner.",
+                13, ui.muted, false), Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView toggle = ui.pill(this, on ? "On" : "Off", on);
+        toggle.setContentDescription(
+                "Stay in profile after reboot, currently "
+                        + (on ? "on" : "off"));
+        toggle.setOnClickListener(v -> {
+            ProfileSwitcher.setStayAfterReboot(this, !on);
+            showPage(PAGE_HOME);
+        });
+        row.addView(toggle);
+        card.addView(row);
+    }
+
+    /** Visible ⋮ menu on every created profile: rename / delete. */
+    private void profileMenu(ProfileSwitcher.Profile p) {
+        int me = ProfileSwitcher.currentUserId();
+        String name = ProfileSwitcher.displayName(this, p);
+        java.util.List<String> items = new java.util.ArrayList<>();
+        if (me == 0) items.add("Rename profile");
+        items.add("Delete profile");
+        new AlertDialog.Builder(this)
+                .setTitle(name + " · user " + p.id)
+                .setItems(items.toArray(new String[0]), (d, w) -> {
+                    String choice = items.get(w);
+                    if ("Rename profile".equals(choice)) {
+                        renameDialog(p);
+                    } else if (me != 0) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Delete from Owner")
+                                .setMessage("Profiles are deleted "
+                                        + "from Owner, so nothing "
+                                        + "is removed while you're "
+                                        + "inside it. Switch to "
+                                        + "Owner first, then ⋮ → "
+                                        + "Delete profile.")
+                                .setPositiveButton("Switch to Owner",
+                                        (d2, w2) -> switchTo(
+                                                new ProfileSwitcher
+                                                        .Profile(0,
+                                                        "Owner",
+                                                        SwitchProbe
+                                                                .FLAG_FULL,
+                                                        false)))
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    } else {
+                        confirmRemove(p);
+                    }
+                })
+                .show();
     }
 
     /** Every feature discoverable from Home — no three dots. */
@@ -832,7 +928,16 @@ public class MainActivity extends Activity {
         }
         row.addView(texts, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (me == 0) {
+        if (p.isDemo()) {
+            TextView menu = ui.text(this, "⋮", 26, ui.muted, true);
+            menu.setContentDescription(
+                    "Rename or delete " + name);
+            menu.setClickable(true);
+            menu.setPadding(Ui.dp(this, 14), Ui.dp(this, 6),
+                    Ui.dp(this, 6), Ui.dp(this, 6));
+            menu.setOnClickListener(v -> profileMenu(p));
+            row.addView(menu);
+        } else if (me == 0) {
             View edit = ui.icon(this, R.drawable.ic_edit, ui.muted, 22);
             edit.setContentDescription("Rename " + name);
             edit.setClickable(true);
@@ -842,6 +947,12 @@ public class MainActivity extends Activity {
             row.addView(edit);
         }
         card.addView(row);
+        if (p.isDemo()) {
+            card.setOnLongClickListener(v -> {
+                profileMenu(p);
+                return true;
+            });
+        }
         if (!here) {
             card.setClickable(true);
             Ui.pressScale(card);
@@ -1370,13 +1481,10 @@ public class MainActivity extends Activity {
             row.addView(texts, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             if (p.isDemo() && me == 0) {
-                View trash = ui.icon(this, R.drawable.ic_trash, ui.muted, 22);
-                trash.setContentDescription("Remove " + name);
-                trash.setClickable(true);
-                trash.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
-                        Ui.dp(this, 8), Ui.dp(this, 8));
-                trash.setOnClickListener(v -> confirmRemove(p));
-                row.addView(trash);
+                TextView del = ui.pill(this, "Delete", false);
+                del.setContentDescription("Delete " + name);
+                del.setOnClickListener(v -> confirmRemove(p));
+                row.addView(del);
             }
             c.addView(row);
         }
@@ -1427,8 +1535,9 @@ public class MainActivity extends Activity {
                 Ui.dp(this, 22), Ui.dp(this, 4));
         box.addView(ui.text(this,
                 "This deletes " + ProfileSwitcher.displayName(this, p)
-                        + " (user " + p.id + ") and everything inside it. "
-                        + "Type REMOVE to confirm.",
+                        + " (user " + p.id + ") and everything inside "
+                        + "it — its apps, accounts and files. This "
+                        + "cannot be undone. Type REMOVE to confirm.",
                 14, ui.muted, false));
         final EditText typed = new EditText(this);
         typed.setHint("REMOVE");
@@ -1436,9 +1545,9 @@ public class MainActivity extends Activity {
         box.addView(typed, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
         new AlertDialog.Builder(this)
-                .setTitle("Remove profile?")
+                .setTitle("Delete profile?")
                 .setView(box)
-                .setPositiveButton("Remove", (d, w) -> {
+                .setPositiveButton("Delete", (d, w) -> {
                     if (!"REMOVE".equals(typed.getText().toString().trim())) {
                         Toast.makeText(this, "Type REMOVE to confirm",
                                 Toast.LENGTH_SHORT).show();
@@ -1452,27 +1561,88 @@ public class MainActivity extends Activity {
 
     private void removeProfile(ProfileSwitcher.Profile p) {
         if (busy) return;
+        if (!p.isDemo() || CreationProbe.isProtectedId(p.id)
+                || ProfileSwitcher.currentUserId() != 0) return;
+        String name = ProfileSwitcher.displayName(this, p);
         ensureShizuku(() -> {
-            setBusy("Removing " + ProfileSwitcher.displayName(this, p) + "…");
+            setBusy("Deleting " + name + "…");
             new Thread(() -> {
-                ShellProbe.Result r = CreationProbe.removeUser(p.id);
+                StringBuilder log = new StringBuilder();
+                log.append("NovaProfiles delete profile\n");
+                log.append("Profile: ").append(name)
+                        .append(" (user ").append(p.id).append(")\n\n");
+                // Re-verify from the real list: only ever delete a
+                // demo profile that actually exists.
+                List<ProfileSwitcher.Profile> before =
+                        ProfileSwitcher.discover(this);
+                ProfileSwitcher.Profile real = before == null ? null
+                        : ProfileSwitcher.find(before, p.id);
+                boolean verifiedGone = false;
+                if (real == null || !real.isDemo()) {
+                    log.append("Refused: user ").append(p.id)
+                            .append(" is not a deletable created ")
+                            .append("profile on this phone.\n");
+                } else {
+                    if (real.running) {
+                        ShellProbe.Result stop =
+                                CreationProbe.stopUser(p.id);
+                        log.append(CreationProbe.logBlock(stop))
+                                .append('\n');
+                    }
+                    ShellProbe.Result r = CreationProbe.removeUser(p.id);
+                    log.append(CreationProbe.logBlock(r)).append('\n');
+                    ShellProbe.Result list =
+                            CreationProbe.listUsers("Verify deletion");
+                    log.append(CreationProbe.logBlock(list));
+                    List<ProfileSwitcher.Profile> after =
+                            ProfileSwitcher.discover(this);
+                    verifiedGone = list.ok() && after != null
+                            && ProfileSwitcher.find(after, p.id)
+                                    == null;
+                }
                 List<ProfileSwitcher.Profile> found =
                         ProfileSwitcher.discover(this);
+                final boolean gone = verifiedGone;
+                final String logText = log.toString();
                 runOnUiThread(() -> {
                     busy = false;
                     if (found != null) profiles = found;
-                    if (r.ok()) {
-                        if (prefs().getInt("created_user_id", -1) == p.id) {
-                            prefs().edit().putInt("created_user_id", -1)
+                    if (gone) {
+                        if (prefs().getInt("created_user_id", -1)
+                                == p.id) {
+                            prefs().edit()
+                                    .putInt("created_user_id", -1)
                                     .apply();
                         }
+                        if (prefs().getInt("last_profile_id", -1)
+                                == p.id) {
+                            prefs().edit()
+                                    .remove("last_profile_id").apply();
+                        }
+                        if (ProfileSwitcher.rebootProfileId(this)
+                                == p.id) {
+                            ProfileSwitcher.clearRebootProfile(this);
+                        }
                         ProfileSwitcher.rename(this, p.id, "");
-                        Toast.makeText(this, "Profile removed",
+                        Toast.makeText(this, name + " deleted",
                                 Toast.LENGTH_SHORT).show();
-                        showPage(PAGE_CREATE);
+                        showPage(PAGE_HOME);
                     } else {
-                        showError("Couldn't remove that profile. "
-                                + "Tap to try again.", null);
+                        new AlertDialog.Builder(this)
+                                .setTitle("Couldn't delete " + name)
+                                .setMessage("Android refused, or "
+                                        + "the profile is still "
+                                        + "there. Copy the log and "
+                                        + "send it — it names the "
+                                        + "exact refusal.")
+                                .setPositiveButton("Copy log",
+                                        (d, w) -> copyText(
+                                                "Delete profile log",
+                                                logText,
+                                                "Delete log copied"))
+                                .setNegativeButton("Close", null)
+                                .show();
+                        showPage(page);
                     }
                 });
             }).start();

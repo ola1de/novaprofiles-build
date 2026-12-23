@@ -175,6 +175,9 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="com.ola1de.novaprofiles.action.RETURNED_TO_OWNER" />
             </intent-filter>
         </receiver>
         <service

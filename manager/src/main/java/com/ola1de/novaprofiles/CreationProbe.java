@@ -99,6 +99,13 @@ final class CreationProbe {
                 String.valueOf(userId), pkg);
     }
 
+    /** Stop a running profile before removal (v0.9.1). */
+    static ShellProbe.Result stopUser(int userId) {
+        return ShellProbe.runCommand(
+                "Stop profile user " + userId,
+                60000, "am", "stop-user", "-f", String.valueOf(userId));
+    }
+
     static ShellProbe.Result removeUser(int userId) {
         return ShellProbe.runCommand(
                 "Remove test user " + userId,

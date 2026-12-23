@@ -55,6 +55,38 @@ final class ProfileSwitcher {
     private ProfileSwitcher() {
     }
 
+    // ---- v0.9.1: stay in profile after reboot ----
+    // Android always boots to Owner. When the user switches into a
+    // demo profile we record it (Owner-side prefs); BootReceiver
+    // returns there after the first unlock. Switching back to Owner
+    // clears the record: initiated inside the demo profile, whose
+    // prefs are separate, so a shell broadcast to user 0 clears the
+    // Owner-side record (BootReceiver handles it).
+    static final String ACTION_RETURNED_TO_OWNER =
+            "com.ola1de.novaprofiles.action.RETURNED_TO_OWNER";
+
+    static boolean stayAfterReboot(Context c) {
+        return prefs(c).getBoolean("stay_after_reboot", true);
+    }
+
+    static void setStayAfterReboot(Context c, boolean on) {
+        prefs(c).edit().putBoolean("stay_after_reboot", on).apply();
+    }
+
+    static int rebootProfileId(Context c) {
+        return prefs(c).getInt("reboot_profile_id", -1);
+    }
+
+    static String rebootProfileName(Context c) {
+        String n = prefs(c).getString("reboot_profile_name", "");
+        return n == null ? "" : n;
+    }
+
+    static void clearRebootProfile(Context c) {
+        prefs(c).edit().remove("reboot_profile_id")
+                .remove("reboot_profile_name").apply();
+    }
+
     static int currentUserId() {
         return Process.myUid() / 100000;
     }
@@ -243,7 +275,20 @@ final class ProfileSwitcher {
                     + " didn't work. Tap to try again.";
         }
         if (target.id != 0) {
-            prefs(c).edit().putInt("last_profile_id", target.id).apply();
+            prefs(c).edit().putInt("last_profile_id", target.id)
+                    .putInt("reboot_profile_id", target.id)
+                    .putString("reboot_profile_name", target.systemName)
+                    .apply();
+        } else {
+            clearRebootProfile(c);
+            if (me != 0) {
+                // Owner-side record lives in Owner's prefs; ask the
+                // shell to tell Owner we came back (best effort).
+                ShellProbe.runCommand("Clear reboot-return record",
+                        15000, "am", "broadcast", "--user", "0",
+                        "-a", ACTION_RETURNED_TO_OWNER,
+                        "-p", SwitchProbe.SELF_PKG);
+            }
         }
         return null; // success
     }
