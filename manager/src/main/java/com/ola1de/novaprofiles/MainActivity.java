@@ -2309,17 +2309,21 @@ public class MainActivity extends Activity {
         boolean engineReady = engineBanner();
         LinearLayout intro = addCard(14);
         boolean space = CloneApps.spaceExists(this);
-        intro.addView(ui.text(this, space
-                ? "Clones live in Clone Space with their own account "
-                        + "and data, badged icon, native speed. "
-                        + "Android only lets the Clone Space owner "
-                        + "(NovaClone) install clones there, so "
-                        + "NovaProfiles hands each clone to the "
-                        + "NovaClone agent inside Clone Space — "
-                        + "approve Allow there once if asked."
-                : "Clone Space isn't set up yet. One tap creates it "
-                        + "(Android's own setup screen), then cloning "
-                        + "is instant.",
+        intro.addView(ui.text(this,
+                "Two ways to clone, both work:\n"
+                        + "• Clone Space — second copy in Clone Space, "
+                        + "own account/data, badged icon, native speed "
+                        + "(via the NovaClone agent inside Clone "
+                        + "Space; approve Allow there once).\n"
+                        + "• Same profile — second copy here in Owner "
+                        + "beside the original, repackaged on-device "
+                        + "with a new package name and signed by "
+                        + "NovaProfiles. Finance/Play Integrity apps "
+                        + "may refuse it — the scan tells you first."
+                        + (space ? ""
+                        : "\nClone Space isn't set up yet — Same "
+                        + "profile works without it, or set Clone "
+                        + "Space up below."),
                 14, ui.muted, false));
         if (space && !CloneApps.agentReady(this)) {
             int nv = CloneApps.novaCloneVersion(this);
@@ -2362,7 +2366,6 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
         }
-        if (!space) return;
         searchField(PAGE_CLONE, this::renderCloneList);
         ensurePicker(this::renderCloneList);
         if (clonedPkgs == null) {
@@ -2398,25 +2401,7 @@ public class MainActivity extends Activity {
                             + " — switch there to open";
                 }
             }
-            LinearLayout card = appRow(e,
-                    prot ? "Protected" : cloned ? "Open clone" : "Clone",
-                    cloned, () -> {
-                        if (prot) {
-                            Toast.makeText(this,
-                                    "Protected core app — never cloned.",
-                                    Toast.LENGTH_SHORT).show();
-                        } else if (cloned) {
-                            if (!CloneApps.openClone(this, e.pkg)) {
-                                Toast.makeText(this,
-                                        "Couldn't open the clone — "
-                                                + "is Clone Space "
-                                                + "paused?",
-                                        Toast.LENGTH_LONG).show();
-                            }
-                        } else {
-                            cloneApp(e);
-                        }
-                    });
+            LinearLayout card = appRow(e, null, false, () -> { });
             LinearLayout badges = Ui.row(this);
             badges.addView(ui.badge(this, cloned
                     ? "In Clone Space ✓"
@@ -2425,9 +2410,95 @@ public class MainActivity extends Activity {
                             : "Not cloned yet",
                     cloned ? ui.green : ui.muted,
                     cloned ? ui.greenSoft : ui.chip));
+            java.util.List<String> sameClones =
+                    SameProfileClone.installedClones(this, e.pkg);
+            badges.addView(ui.badge(this, sameClones.isEmpty()
+                    ? "No same-profile clone"
+                    : "Same profile ✓ ×" + sameClones.size(),
+                    sameClones.isEmpty() ? ui.muted : ui.green,
+                    sameClones.isEmpty() ? ui.chip : ui.greenSoft));
             card.addView(badges, Ui.lp(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+            if (!prot) {
+                LinearLayout modes = Ui.row(this);
+                TextView spaceBtn = ui.pill(this, cloned
+                        ? "Open Space clone" : "Clone Space", cloned);
+                spaceBtn.setOnClickListener(v -> {
+                    if (cloned) {
+                        if (!CloneApps.openClone(this, e.pkg)) {
+                            Toast.makeText(this,
+                                    "Couldn't open the clone — is "
+                                            + "Clone Space paused?",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    } else {
+                        cloneApp(e);
+                    }
+                });
+                modes.addView(spaceBtn, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                TextView sameBtn = ui.pill(this, sameClones.isEmpty()
+                        ? "Same profile" : "Add another copy",
+                        !sameClones.isEmpty());
+                sameBtn.setOnClickListener(v -> sameProfileClone(e));
+                LinearLayout.LayoutParams mlp =
+                        new LinearLayout.LayoutParams(0,
+                                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                mlp.leftMargin = Ui.dp(this, 10);
+                modes.addView(sameBtn, mlp);
+                card.addView(modes, Ui.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+                for (String cp : sameClones) {
+                    LinearLayout srow = Ui.row(this);
+                    TextView open = ui.pill(this,
+                            "Open " + e.label + " 2", false);
+                    open.setOnClickListener(v -> {
+                        if (!SameProfileClone.openClone(this, cp)) {
+                            Toast.makeText(this,
+                                    "Couldn't open the same-profile "
+                                            + "clone.",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                    srow.addView(open, new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    TextView upd = ui.pill(this, "Update clone", false);
+                    upd.setOnClickListener(v ->
+                            sameProfileClone(e, cp));
+                    LinearLayout.LayoutParams ulp =
+                            new LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    1f);
+                    ulp.leftMargin = Ui.dp(this, 10);
+                    srow.addView(upd, ulp);
+                    TextView rem = ui.pill(this, "Remove", false);
+                    rem.setOnClickListener(v ->
+                            new AlertDialog.Builder(this)
+                            .setTitle("Remove " + e.label
+                                    + " same-profile clone?")
+                            .setMessage("The clone (" + cp + ") and "
+                                    + "its data are deleted. Your "
+                                    + "original " + e.label
+                                    + " is not touched.")
+                            .setPositiveButton("Remove", (d, w) ->
+                                    SameProfileClone
+                                            .uninstallClone(this, cp))
+                            .setNegativeButton("Cancel", null)
+                            .show());
+                    LinearLayout.LayoutParams rlp =
+                            new LinearLayout.LayoutParams(0,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    1f);
+                    rlp.leftMargin = Ui.dp(this, 10);
+                    srow.addView(rem, rlp);
+                    card.addView(srow, Ui.lp(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT, 8,
+                            this));
+                }
+            }
             if (demoBadge != null) {
                 card.addView(ui.text(this, demoBadge, 12, ui.muted,
                         false), Ui.lp(
@@ -2490,6 +2561,92 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
             }
         }
+    }
+
+
+    private void sameProfileClone(Apps.Entry e) {
+        int slot = SameProfileClone.nextSlot(this, e.pkg);
+        sameProfileClone(e, SameProfileClone.clonePkg(e.pkg, slot));
+    }
+
+    private void sameProfileClone(Apps.Entry e, String clonePkg) {
+        SameProfileClone.Scan scan =
+                SameProfileClone.scan(this, e.pkg, e.label);
+        StringBuilder msg = new StringBuilder();
+        msg.append("Verdict: ").append(scan.verdict).append("\n\n");
+        for (String n : scan.notes) msg.append("• ").append(n)
+                .append("\n");
+        msg.append("\nThe clone is repackaged on this phone as ")
+                .append(clonePkg)
+                .append(", signed by NovaProfiles — its signature "
+                        + "differs from the original, so accounts "
+                        + "start fresh and some apps refuse. "
+                        + "Android asks one Install Allow tap.");
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Same-profile clone: " + e.label)
+                .setMessage(msg.toString())
+                .setNegativeButton("Cancel", null);
+        if (!scan.hardBlock) {
+            b.setPositiveButton("Clone here", (d, w) -> {
+                if (!SameProfileClone.canInstall(this)) {
+                    Toast.makeText(this,
+                            "Allow NovaProfiles to install apps, "
+                                    + "then tap Same profile again.",
+                            Toast.LENGTH_LONG).show();
+                    SameProfileClone.openInstallSettings(this);
+                    return;
+                }
+                setBusy("Repackaging " + e.label
+                        + " clone on-device…");
+                new Thread(() -> {
+                    String err = null;
+                    try {
+                        java.util.List<java.io.File> apks =
+                                SameProfileClone.repackage(this,
+                                        e.pkg, e.label, clonePkg,
+                                        e.label + " 2", cloneLog);
+                        err = SameProfileClone.install(this, apks,
+                                e.pkg, clonePkg, e.label, cloneLog);
+                    } catch (Exception ex) {
+                        cloneLog.append("Same-profile clone failed: ")
+                                .append(ex).append("\n");
+                        err = "Repackaging failed: " + ex.getMessage();
+                    }
+                    final String ferr = err;
+                    runOnUiThread(() -> {
+                        busy = false;
+                        cloneResults.put(e.pkg, ferr == null
+                                ? "⏳ Same-profile clone installing — "
+                                        + "approve Install, then Open "
+                                        + e.label + " 2."
+                                : "✗ " + ferr);
+                        showPage(PAGE_CLONE);
+                        new AlertDialog.Builder(this)
+                                .setTitle(ferr == null
+                                        ? "Installing " + e.label
+                                                + " 2…"
+                                        : "Couldn't clone " + e.label)
+                                .setMessage(ferr == null
+                                        ? "Approve the Android Install "
+                                                + "prompt. The clone "
+                                                + "appears beside the "
+                                                + "original as “"
+                                                + e.label + " 2”."
+                                        : ferr + "\nExact failure "
+                                                + "stage is in the "
+                                                + "Clone log.")
+                                .setPositiveButton("Copy Clone log",
+                                        (d2, w2) -> copyText(
+                                                "Clone log",
+                                                cloneLog.toString(),
+                                                "Clone log copied"))
+                                .setNegativeButton("Close", null)
+                                .show();
+                    });
+                }).start();
+            });
+        }
+        b.show();
     }
 
     private void cloneApp(Apps.Entry e) {
@@ -2673,7 +2830,7 @@ public class MainActivity extends Activity {
     }
 
     private void pageAbout() {
-        header("About", "NovaProfiles v0.7.0 — profiles, clone, lock, hide, guard.", false);
+        header("About", "NovaProfiles v0.8.0 — profiles, clone, lock, hide, guard.", false);
         LinearLayout card = addCard(20);
         card.addView(ui.text(this,
                 "Real phone profiles for Galaxy phones: tap a card, the "
@@ -2698,7 +2855,9 @@ public class MainActivity extends Activity {
                         + "(manager Apache License 2.0; Shizuku-API MIT "
                         + "License), embedded and rebranded so NovaProfiles "
                         + "is its manager. Full licences in the project "
-                        + "README.",
+                        + "README. Same-profile clone signing uses "
+                        + "apksig (Apache License 2.0, Android Open "
+                        + "Source Project).",
                 13, ui.muted, false),
                 Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
