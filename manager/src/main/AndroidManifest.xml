@@ -81,6 +81,7 @@
     <queries>
         <!-- External Shizuku fallback (if still installed) -->
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.ola1de.novaclone" />
         <!-- Samsung Digital Legacy candidates (probe honesty) -->
         <package android:name="com.samsung.android.digitallegacy" />
         <package android:name="com.samsung.android.app.digitallegacy" />
@@ -140,6 +141,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.ola1de.novaprofiles.action.OWNER_VERIFIED" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
         <activity
             android:name="com.ola1de.novaprofiles.LockActivity"
@@ -180,6 +185,31 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="App Lock watches for locked apps coming to the foreground and shows the unlock gate. It runs only while the user has locked apps." />
         </service>
+        <!-- In-Clone-Space clone agent (v0.9): disabled in Owner,
+             enabled inside Clone Space by NovaProfiles as profile
+             owner. Cross-profile intents from Owner resolve here. -->
+        <activity
+            android:name="com.ola1de.novaprofiles.CloneAgentActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.Dialog.NoActionBar">
+            <intent-filter>
+                <action android:name="com.ola1de.novaprofiles.action.CLONE" />
+                <action android:name="com.ola1de.novaprofiles.action.REMOVE_CLONE" />
+                <action android:name="com.ola1de.novaprofiles.action.PING_OWNER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- Same-profile clone update watch (v0.9) -->
+        <receiver
+            android:name="com.ola1de.novaprofiles.CloneUpdateReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
         <activity
             android:name="com.ola1de.novaprofiles.CloneLaunchActivity"
             android:exported="true"

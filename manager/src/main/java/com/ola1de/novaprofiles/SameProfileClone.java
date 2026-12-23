@@ -108,6 +108,98 @@ final class SameProfileClone {
         return prefs(c).getLong("ver:" + clonePkg, -1);
     }
 
+    // ---- v0.9 clone update detection ----
+
+    static final class CloneUpdate {
+        String originalPkg;
+        String clonePkg;
+        String label;
+        long originalVersion;
+        long cloneVersion;
+    }
+
+    static long versionOf(Context c, String pkg) {
+        try {
+            return c.getPackageManager().getPackageInfo(pkg, 0)
+                    .getLongVersionCode();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Same-profile clones whose original has updated past them.
+     * Clone Space clones share the original package and update
+     * automatically — only repackaged clones can fall behind.
+     */
+    static List<CloneUpdate> updatesAvailable(Context c) {
+        List<CloneUpdate> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String key : prefs(c).getAll().keySet()) {
+            if (!key.startsWith("orig:")) continue;
+            String clonePkg = key.substring(5);
+            String orig = prefs(c).getString(key, null);
+            if (orig == null || !seen.add(clonePkg)) continue;
+            if (!isInstalled(c, clonePkg)
+                    || !isInstalled(c, orig)) continue;
+            long ov = versionOf(c, orig);
+            long cv = versionOf(c, clonePkg);
+            if (cv < 0) cv = clonedVersion(c, clonePkg);
+            if (ov > cv && cv >= 0) {
+                CloneUpdate u = new CloneUpdate();
+                u.originalPkg = orig;
+                u.clonePkg = clonePkg;
+                u.originalVersion = ov;
+                u.cloneVersion = cv;
+                try {
+                    u.label = c.getPackageManager()
+                            .getApplicationLabel(c.getPackageManager()
+                                    .getApplicationInfo(orig, 0))
+                            .toString();
+                } catch (Exception e) {
+                    u.label = orig;
+                }
+                out.add(u);
+            }
+        }
+        return out;
+    }
+
+    static boolean updateAvailableFor(Context c, String origPkg) {
+        for (CloneUpdate u : updatesAvailable(c)) {
+            if (u.originalPkg.equals(origPkg)) return true;
+        }
+        return false;
+    }
+
+    // Install-result latch so Update-all runs one clone at a time
+    // (each install shows Android's Allow prompt).
+    private static java.util.concurrent.CountDownLatch installLatch;
+    private static volatile int lastInstallStatus = -1;
+
+    static void armInstallLatch() {
+        installLatch = new java.util.concurrent.CountDownLatch(1);
+        lastInstallStatus = -1;
+    }
+
+    static void onInstallResult(int status) {
+        lastInstallStatus = status;
+        java.util.concurrent.CountDownLatch l = installLatch;
+        if (l != null) l.countDown();
+    }
+
+    /** Background thread. Returns final PackageInstaller status. */
+    static int awaitInstall(long timeoutMs) {
+        java.util.concurrent.CountDownLatch l = installLatch;
+        if (l == null) return -1;
+        try {
+            l.await(timeoutMs,
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+        }
+        return lastInstallStatus;
+    }
+
     // ---------- compatibility scan ----------
 
     static final class Scan {

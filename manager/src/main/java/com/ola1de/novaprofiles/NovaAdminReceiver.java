@@ -3,6 +3,7 @@ package com.ola1de.novaprofiles;
 import android.app.admin.DeviceAdminReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.os.PersistableBundle;
 
 /**
  * NovaProfiles device-admin / profile-owner receiver.
@@ -18,6 +19,21 @@ public class NovaAdminReceiver extends DeviceAdminReceiver {
     public void onProfileProvisioningComplete(Context context, Intent intent) {
         CloneApps.ensureProfileSetup(context,
                 CloneApps.tokenFromIntent(intent));
+        try {
+            Intent main = new Intent(context, MainActivity.class);
+            main.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(main);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Clone Space takeover from NovaClone completed (v0.9). */
+    @Override
+    public void onTransferOwnershipComplete(Context context,
+                                            PersistableBundle bundle) {
+        String token = bundle != null
+                ? bundle.getString(CloneApps.EXTRA_TOKEN) : null;
+        CloneApps.ensureProfileSetup(context, token);
         try {
             Intent main = new Intent(context, MainActivity.class);
             main.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

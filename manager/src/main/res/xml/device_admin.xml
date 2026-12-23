@@ -11,4 +11,7 @@
         <disable-camera />
         <disable-keyguard-features />
     </uses-policies>
+    <!-- Required target tag for DPM.transferOwnership (v0.9
+         Clone Space takeover from NovaClone). -->
+    <support-transfer-ownership />
 </device-admin>

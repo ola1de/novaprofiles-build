@@ -157,6 +157,331 @@ final class CloneApps {
 
     static final String NOVACLONE_PKG = "com.ola1de.novaclone";
     static final int NOVACLONE_AGENT_MIN = 3; // v0.2.0 clone agent
+    static final int NOVACLONE_TRANSFER_MIN = 4; // v0.2.1 takeover
+
+    // ---- v0.9: NovaProfiles owns Clone Space itself ----
+    static final String ACTION_SELF_CLONE =
+            "com.ola1de.novaprofiles.action.CLONE";
+    static final String ACTION_SELF_REMOVE =
+            "com.ola1de.novaprofiles.action.REMOVE_CLONE";
+    static final String ACTION_PING_OWNER =
+            "com.ola1de.novaprofiles.action.PING_OWNER";
+    static final String ACTION_OWNER_VERIFIED =
+            "com.ola1de.novaprofiles.action.OWNER_VERIFIED";
+
+    enum SpaceOwner { NONE, NOVAPROFILES, NOVACLONE, UNKNOWN }
+
+    static boolean insideSpace(Context c) {
+        try {
+            UserManager um = (UserManager)
+                    c.getSystemService(Context.USER_SERVICE);
+            return um != null && um.isManagedProfile();
+        } catch (Exception e) { return false; }
+    }
+
+    static boolean isProfileOwnerHere(Context c) {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager)
+                    c.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            return dpm != null
+                    && dpm.isProfileOwnerApp(c.getPackageName());
+        } catch (Exception e) { return false; }
+    }
+
+    /** Package has a launcher entry inside Clone Space. */
+    static boolean installedInSpace(Context c, String pkg) {
+        UserHandle space = spaceHandle(c);
+        if (space == null) return false;
+        try {
+            return !launcher(c).getActivityList(pkg, space).isEmpty();
+        } catch (Exception e) { return false; }
+    }
+
+    static void markOwnedByUs(Context c) {
+        prefs(c).edit().putBoolean("owned_by_us", true).apply();
+    }
+
+    /**
+     * Who owns Clone Space, as seen from Owner. Owner-side code
+     * cannot call isProfileOwnerApp for the profile, so ownership
+     * by NovaProfiles is proven by the token-verified ping from
+     * the in-profile agent (markOwnedByUs) or by fresh provisioning;
+     * heuristics only fill the gap before first verification.
+     */
+    static SpaceOwner spaceOwner(Context c) {
+        if (!spaceExists(c)) return SpaceOwner.NONE;
+        if (prefs(c).getBoolean("owned_by_us", false)) {
+            return SpaceOwner.NOVAPROFILES;
+        }
+        boolean selfIn = installedInSpace(c, c.getPackageName());
+        boolean cloneIn = installedInSpace(c, NOVACLONE_PKG);
+        if (cloneIn || novaCloneVersion(c) >= 0) {
+            return SpaceOwner.NOVACLONE;
+        }
+        if (selfIn) return SpaceOwner.NOVAPROFILES;
+        return SpaceOwner.UNKNOWN;
+    }
+
+    /** Clone via NovaProfiles' own agent inside Clone Space. */
+    static String sendCloneToSelfAgent(Context c, String pkg,
+                                       String label,
+                                       StringBuilder log) {
+        return sendToSelfAgent(c, ACTION_SELF_CLONE, pkg, label, log);
+    }
+
+    static String sendRemoveToSelfAgent(Context c, String pkg,
+                                        String label,
+                                        StringBuilder log) {
+        return sendToSelfAgent(c, ACTION_SELF_REMOVE, pkg, label, log);
+    }
+
+    private static String sendToSelfAgent(Context c, String action,
+                                          String pkg, String label,
+                                          StringBuilder log) {
+        log.append("== ").append(action).append(' ').append(pkg)
+                .append(" via NovaProfiles agent in Clone Space ==\n");
+        try {
+            Intent i = new Intent(action);
+            i.setPackage(c.getPackageName());
+            i.addCategory(Intent.CATEGORY_DEFAULT);
+            i.putExtra(EXTRA_PKG, pkg);
+            i.putExtra("label", label);
+            i.putExtra(EXTRA_TOKEN, ensureToken(c));
+            StringBuilder lp = new StringBuilder();
+            i.putStringArrayListExtra("apk_paths",
+                    apkPathList(c, pkg, lp));
+            log.append(lp);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+            log.append("Cross-profile intent dispatched to own "
+                    + "agent.\n");
+            return null;
+        } catch (Exception e) {
+            log.append("Dispatch failed: ").append(e).append("\n");
+            return "Could not reach NovaProfiles inside Clone "
+                    + "Space: " + e.getMessage()
+                    + ". Open the badged NovaProfiles icon once, "
+                    + "then retry.";
+        }
+    }
+
+    /** Ask the in-profile agent to prove ownership back to Owner. */
+    static String pingOwner(Context c, StringBuilder log) {
+        return sendToSelfAgent(c, ACTION_PING_OWNER,
+                c.getPackageName(), "NovaProfiles", log);
+    }
+
+    /**
+     * One-tap takeover request. Rides the EXISTING NovaClone CLONE
+     * cross-profile filter (a new action filter could not cross
+     * until NovaClone adds it inside the profile); mode extra tells
+     * NovaClone v0.2.1 this is a transfer, not a clone. NovaClone
+     * installs NovaProfiles inside, shows consent, then calls
+     * transferOwnership with our pairing token in the bundle.
+     */
+    static String sendTakeover(Context c, StringBuilder log) {
+        log.append("== Clone Space takeover request ==\n");
+        log.append("NovaClone versionCode: ")
+                .append(novaCloneVersion(c)).append("\n");
+        try {
+            Intent i = new Intent("com.ola1de.novaclone.action.CLONE");
+            i.setPackage(NOVACLONE_PKG);
+            i.addCategory(Intent.CATEGORY_DEFAULT);
+            i.putExtra(EXTRA_PKG, c.getPackageName());
+            i.putExtra("label", "NovaProfiles");
+            i.putExtra("source", "novaprofiles");
+            i.putExtra("mode", "transfer_ownership");
+            i.putExtra(EXTRA_TOKEN, ensureToken(c));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+            log.append("Takeover intent dispatched. Consent + "
+                    + "transfer happen inside Clone Space.\n");
+            return null;
+        } catch (Exception e) {
+            log.append("Dispatch failed: ").append(e).append("\n");
+            return "Could not reach NovaClone inside Clone Space: "
+                    + e.getMessage();
+        }
+    }
+
+    // ---- in-profile agent engine (runs inside Clone Space) ----
+
+    static boolean isInstalledHere(Context c, String pkg) {
+        try {
+            ApplicationInfo ai = c.getPackageManager()
+                    .getApplicationInfo(pkg, 0);
+            return ai != null && ai.enabled;
+        } catch (Exception e) { return false; }
+    }
+
+    /**
+     * Profile-owner clone install, ported from NovaClone v0.2.0:
+     * installExistingPackage -> enableSystemApp -> retry ->
+     * PackageInstaller session of real base+splits (Android Allow
+     * tap). Background thread. True = installed or session sent.
+     */
+    static boolean cloneHereDetailed(Context c, String pkg,
+            ArrayList<String> apkPaths, StringBuilder log) {
+        DevicePolicyManager dpm = (DevicePolicyManager)
+                c.getSystemService(Context.DEVICE_POLICY_SERVICE);
+        ComponentName admin = admin(c);
+        log.append("NovaProfiles agent inside Clone Space\n");
+        log.append("Profile owner here: ")
+                .append(isProfileOwnerHere(c) ? "yes" : "NO")
+                .append("\n");
+        if (isInstalledHere(c, pkg)) {
+            log.append(pkg).append(" already cloned.\n");
+            return true;
+        }
+        try {
+            boolean ok = dpm.installExistingPackage(admin, pkg);
+            log.append("installExistingPackage -> ").append(ok)
+                    .append("\n");
+            if (ok && isInstalledHere(c, pkg)) return true;
+        } catch (Exception e) {
+            log.append("installExistingPackage threw: ")
+                    .append(e).append("\n");
+        }
+        try {
+            dpm.enableSystemApp(admin, pkg);
+            log.append("enableSystemApp done, installed=")
+                    .append(isInstalledHere(c, pkg)).append("\n");
+            if (isInstalledHere(c, pkg)) return true;
+        } catch (Exception e) {
+            log.append("enableSystemApp threw: ").append(e)
+                    .append("\n");
+        }
+        try {
+            boolean ok = dpm.installExistingPackage(admin, pkg);
+            log.append("installExistingPackage retry -> ")
+                    .append(ok).append("\n");
+            if (ok && isInstalledHere(c, pkg)) return true;
+        } catch (Exception e) {
+            log.append("retry threw: ").append(e).append("\n");
+        }
+        if (apkPaths == null || apkPaths.isEmpty()) {
+            log.append("No APK paths for session fallback.\n");
+            return false;
+        }
+        return sessionInstallHere(c, pkg, apkPaths, log);
+    }
+
+    private static boolean sessionInstallHere(Context c, String pkg,
+            ArrayList<String> apkPaths, StringBuilder log) {
+        android.content.pm.PackageInstaller installer =
+                c.getPackageManager().getPackageInstaller();
+        int sessionId = -1;
+        try {
+            android.content.pm.PackageInstaller.SessionParams params =
+                    new android.content.pm.PackageInstaller
+                            .SessionParams(android.content.pm
+                            .PackageInstaller.SessionParams
+                            .MODE_FULL_INSTALL);
+            params.setAppPackageName(pkg);
+            sessionId = installer.createSession(params);
+            android.content.pm.PackageInstaller.Session session =
+                    installer.openSession(sessionId);
+            int idx = 0;
+            for (String path : apkPaths) {
+                File f = new File(path);
+                String name = idx == 0 ? "base.apk" : f.getName();
+                log.append("session write ").append(name)
+                        .append(" (").append(f.length())
+                        .append(" bytes, readable=")
+                        .append(f.canRead()).append(")\n");
+                java.io.InputStream in =
+                        new java.io.FileInputStream(f);
+                java.io.OutputStream out =
+                        session.openWrite(name, 0, f.length());
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                session.fsync(out);
+                out.close();
+                in.close();
+                idx++;
+            }
+            Intent cb = new Intent(c, CloneInstallReceiver.class);
+            cb.putExtra(EXTRA_PKG, pkg);
+            cb.putExtra("label", pkg);
+            android.app.PendingIntent pi =
+                    android.app.PendingIntent.getBroadcast(c,
+                            pkg.hashCode(), cb,
+                            android.app.PendingIntent
+                                    .FLAG_UPDATE_CURRENT
+                                    | android.app.PendingIntent
+                                            .FLAG_MUTABLE);
+            session.commit(pi.getIntentSender());
+            session.close();
+            log.append("Session committed — Android may ask Allow "
+                    + "inside Clone Space (one tap).\n");
+            return true;
+        } catch (Exception e) {
+            log.append("Session install threw: ").append(e)
+                    .append("\n");
+            if (sessionId >= 0) {
+                try { installer.abandonSession(sessionId); }
+                catch (Exception ignored) {}
+            }
+            return false;
+        }
+    }
+
+    /** Remove clone from inside Clone Space; null = started. */
+    static String removeCloneHere(Context c, String pkg) {
+        try {
+            Intent cb = new Intent(c, CloneInstallReceiver.class);
+            cb.putExtra(EXTRA_PKG, pkg);
+            android.app.PendingIntent pi =
+                    android.app.PendingIntent.getBroadcast(c,
+                            pkg.hashCode(), cb,
+                            android.app.PendingIntent
+                                    .FLAG_UPDATE_CURRENT
+                                    | android.app.PendingIntent
+                                            .FLAG_MUTABLE);
+            c.getPackageManager().getPackageInstaller()
+                    .uninstallExistingPackage(pkg,
+                            pi.getIntentSender());
+            return null;
+        } catch (Exception e) {
+            try {
+                DevicePolicyManager dpm = (DevicePolicyManager)
+                        c.getSystemService(
+                                Context.DEVICE_POLICY_SERVICE);
+                if (dpm.setApplicationHidden(admin(c), pkg, true)) {
+                    return "Clone hidden and stopped. Erase fully "
+                            + "in Settings → Apps inside Clone Space.";
+                }
+            } catch (Exception ignored) {}
+            return "Android would not remove this clone from here. "
+                    + "Use Settings → Apps inside Clone Space.";
+        }
+    }
+
+    static boolean launchHere(Context c, String pkg) {
+        try {
+            Intent i = c.getPackageManager()
+                    .getLaunchIntentForPackage(pkg);
+            if (i == null) return false;
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+            return true;
+        } catch (Exception e) { return false; }
+    }
+
+    /** Token check inside profile; adopt on first use. */
+    static boolean checkTokenHere(Context c, Intent i) {
+        String stored = prefs(c).getString("token", null);
+        String presented = i.getStringExtra(EXTRA_TOKEN);
+        if (stored == null) {
+            if (presented != null) {
+                prefs(c).edit().putString("token", presented)
+                        .apply();
+            }
+            return true;
+        }
+        return stored.equals(presented);
+    }
 
     /** NovaClone versionCode in Owner, or -1 if not installed. */
     static int novaCloneVersion(Context c) {
@@ -642,7 +967,7 @@ final class CloneApps {
                 DevicePolicyManager.EXTRA_PROVISIONING_SKIP_ENCRYPTION, true);
         intent.putExtra(
                 "android.app.extra.PROVISIONING_DEFAULT_MANAGED_PROFILE_NAME",
-                "NovaClone");
+                "Clone Space");
         PersistableBundle extras = new PersistableBundle();
         extras.putString(EXTRA_TOKEN, ensureToken(a));
         intent.putExtra(
@@ -658,11 +983,34 @@ final class CloneApps {
             return;
         }
         ComponentName admin = admin(c);
-        if (pairingToken != null && prefs(c).getString("token", null) == null) {
+        if (pairingToken != null) {
             prefs(c).edit().putString("token", pairingToken).apply();
         }
         try {
-            dpm.setProfileName(admin, "NovaClone");
+            dpm.setProfileName(admin, "Clone Space");
+        } catch (Exception ignored) {
+        }
+        // Cross-profile routes for our own agent (both directions:
+        // Owner -> agent clone/remove/ping, agent -> Owner proof).
+        try {
+            for (String action : new String[]{ACTION_SELF_CLONE,
+                    ACTION_SELF_REMOVE, ACTION_PING_OWNER,
+                    ACTION_OWNER_VERIFIED}) {
+                IntentFilter f = new IntentFilter(action);
+                f.addCategory(Intent.CATEGORY_DEFAULT);
+                dpm.addCrossProfileIntentFilter(admin, f,
+                        DevicePolicyManager
+                                .FLAG_PARENT_CAN_ACCESS_MANAGED
+                                | DevicePolicyManager
+                                        .FLAG_MANAGED_CAN_ACCESS_PARENT);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            c.getPackageManager().setComponentEnabledSetting(
+                    new ComponentName(c, CloneAgentActivity.class),
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP);
         } catch (Exception ignored) {
         }
         try {

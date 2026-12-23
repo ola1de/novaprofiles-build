@@ -164,6 +164,7 @@ public class MainActivity extends Activity {
         showPage(PAGE_HOME);
         refreshProfilesAsync();
         handleToggleIntent(getIntent());
+        handleCloneIntent(getIntent());
     }
 
     @Override
@@ -171,6 +172,32 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleToggleIntent(intent);
+        handleCloneIntent(intent);
+    }
+
+    /** Owner-verified ping from in-profile agent / notification. */
+    private void handleCloneIntent(Intent intent) {
+        if (intent == null) return;
+        if (CloneApps.ACTION_OWNER_VERIFIED.equals(
+                intent.getAction())) {
+            String presented = intent.getStringExtra(
+                    CloneApps.EXTRA_TOKEN);
+            if (presented != null && presented.equals(
+                    CloneApps.ensureToken(this))) {
+                CloneApps.markOwnedByUs(this);
+                cloneLog.append("Ownership verified: NovaProfiles "
+                        + "is Clone Space profile owner. NovaClone "
+                        + "is no longer needed.\n");
+                Toast.makeText(this,
+                        "NovaProfiles owns Clone Space ✓ — "
+                                + "NovaClone can be uninstalled.",
+                        Toast.LENGTH_LONG).show();
+            }
+            showPage(PAGE_CLONE);
+        } else if ("clone".equals(
+                intent.getStringExtra("open_page"))) {
+            showPage(PAGE_CLONE);
+        }
     }
 
     @Override
@@ -2309,40 +2336,116 @@ public class MainActivity extends Activity {
         boolean engineReady = engineBanner();
         LinearLayout intro = addCard(14);
         boolean space = CloneApps.spaceExists(this);
+        CloneApps.SpaceOwner owner = CloneApps.spaceOwner(this);
+        String ownerLine;
+        switch (owner) {
+            case NOVAPROFILES:
+                ownerLine = "\n✓ NovaProfiles owns Clone Space — "
+                        + "no NovaClone needed. Clone Space clones "
+                        + "update automatically with the original.";
+                break;
+            case NOVACLONE:
+                ownerLine = "\nClone Space is still owned by "
+                        + "NovaClone. Tap Take over below: NovaClone "
+                        + "hands ownership to NovaProfiles once "
+                        + "(consent inside Clone Space), after which "
+                        + "NovaClone can be uninstalled and cloning "
+                        + "works from NovaProfiles alone.";
+                break;
+            case UNKNOWN:
+                ownerLine = "\nA work profile exists but neither "
+                        + "NovaProfiles nor NovaClone owns it, so "
+                        + "Clone Space cloning is unavailable. Same "
+                        + "profile cloning still works.";
+                break;
+            default:
+                ownerLine = "\nClone Space isn't set up yet — set "
+                        + "it up below with NovaProfiles alone (no "
+                        + "NovaClone), or use Same profile cloning "
+                        + "without it.";
+        }
         intro.addView(ui.text(this,
                 "Two ways to clone, both work:\n"
                         + "• Clone Space — second copy in Clone Space, "
-                        + "own account/data, badged icon, native speed "
-                        + "(via the NovaClone agent inside Clone "
-                        + "Space; approve Allow there once).\n"
+                        + "own account/data, badged icon, native "
+                        + "speed.\n"
                         + "• Same profile — second copy here in Owner "
                         + "beside the original, repackaged on-device "
                         + "with a new package name and signed by "
                         + "NovaProfiles. Finance/Play Integrity apps "
                         + "may refuse it — the scan tells you first."
-                        + (space ? ""
-                        : "\nClone Space isn't set up yet — Same "
-                        + "profile works without it, or set Clone "
-                        + "Space up below."),
+                        + ownerLine,
                 14, ui.muted, false));
-        if (space && !CloneApps.agentReady(this)) {
+        if (owner == CloneApps.SpaceOwner.NOVACLONE) {
             int nv = CloneApps.novaCloneVersion(this);
-            intro.addView(ui.text(this, nv < 0
-                    ? "⚠ NovaClone isn't installed. Install "
-                            + "NovaClone v0.2.0 (the Clone Space "
-                            + "owner) — cloning runs through its "
-                            + "agent inside Clone Space."
-                    : "⚠ NovaClone needs updating to v0.2.0 "
-                            + "(clone agent). Install the new "
-                            + "NovaClone .apk over the old one — it "
-                            + "updates inside Clone Space too — then "
-                            + "clone again.",
-                    13, ui.amber, true), Ui.lp(
+            if (nv < CloneApps.NOVACLONE_TRANSFER_MIN) {
+                intro.addView(ui.text(this, nv < 0
+                        ? "⚠ NovaClone isn't installed in Owner. "
+                                + "Install NovaClone v0.2.1 once for "
+                                + "the handover, then tap Take over."
+                        : "⚠ Update NovaClone to v0.2.1 first "
+                                + "(install over the old one — it "
+                                + "updates inside Clone Space too), "
+                                + "then tap Take over.",
+                        13, ui.amber, true), Ui.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 10,
+                        this));
+            }
+            TextView takeover = ui.pill(this,
+                    "Take over Clone Space (one tap)", true);
+            takeover.setOnClickListener(v ->
+                    new AlertDialog.Builder(this)
+                    .setTitle("Take over Clone Space?")
+                    .setMessage("NovaClone will install "
+                            + "NovaProfiles inside Clone Space and "
+                            + "transfer profile ownership to it. "
+                            + "Your clones, accounts and data stay "
+                            + "exactly as they are — only the owner "
+                            + "changes. Consent is asked inside "
+                            + "Clone Space. Afterwards test one "
+                            + "clone, then NovaClone can be "
+                            + "uninstalled.")
+                    .setPositiveButton("Take over", (d, w) -> {
+                        String err = CloneApps.sendTakeover(this,
+                                cloneLog);
+                        Toast.makeText(this, err == null
+                                ? "Approve the transfer inside "
+                                        + "Clone Space"
+                                : err, Toast.LENGTH_LONG).show();
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show());
+            intro.addView(takeover, Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+            TextView verify = ui.pill(this,
+                    "Verify NovaProfiles owns Clone Space", false);
+            verify.setOnClickListener(v -> {
+                String err = CloneApps.pingOwner(this, cloneLog);
+                if (err != null) {
+                    Toast.makeText(this, err,
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+            intro.addView(verify, Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        }
+        if (owner == CloneApps.SpaceOwner.NOVAPROFILES
+                && CloneApps.novaCloneVersion(this) >= 0) {
+            intro.addView(ui.text(this,
+                    "NovaClone is still installed but no longer "
+                            + "needed for cloning — you can "
+                            + "uninstall it after a successful "
+                            + "Clone Space clone test.",
+                    13, ui.muted, false), Ui.lp(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
         }
         if (!space) {
-            TextView setup = ui.pill(this, "Set up Clone Space", true);
+            TextView setup = ui.pill(this,
+                    "Set up Clone Space (NovaProfiles only)", true);
             setup.setOnClickListener(v -> {
                 if (CloneApps.provisioningAllowed(this)) {
                     CloneApps.startProvisioning(this);
@@ -2357,6 +2460,31 @@ public class MainActivity extends Activity {
             intro.addView(setup, Ui.lp(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        }
+        java.util.List<SameProfileClone.CloneUpdate> updates =
+                SameProfileClone.updatesAvailable(this);
+        if (!updates.isEmpty()) {
+            StringBuilder ub = new StringBuilder();
+            ub.append("⬆ ").append(updates.size())
+                    .append(" same-profile clone update")
+                    .append(updates.size() == 1 ? "" : "s")
+                    .append(" available (original updated):");
+            for (SameProfileClone.CloneUpdate u : updates) {
+                ub.append("\n• ").append(u.label);
+            }
+            ub.append("\nClone Space clones already updated "
+                    + "automatically.");
+            intro.addView(ui.text(this, ub.toString(), 13,
+                    ui.amber, true), Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+            TextView updAll = ui.pill(this,
+                    "Update all clones (" + updates.size() + ")",
+                    true);
+            updAll.setOnClickListener(v -> updateAllClones(updates));
+            intro.addView(updAll, Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
         }
         if (cloneLog.length() > 0) {
             TextView copy = ui.pill(this, "Copy Clone log", false);
@@ -2417,6 +2545,12 @@ public class MainActivity extends Activity {
                     : "Same profile ✓ ×" + sameClones.size(),
                     sameClones.isEmpty() ? ui.muted : ui.green,
                     sameClones.isEmpty() ? ui.chip : ui.greenSoft));
+            if (!sameClones.isEmpty()
+                    && SameProfileClone.updateAvailableFor(this,
+                            e.pkg)) {
+                badges.addView(ui.badge(this, "⬆ Update available",
+                        ui.amber, ui.amberSoft));
+            }
             card.addView(badges, Ui.lp(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
@@ -2540,8 +2674,15 @@ public class MainActivity extends Activity {
                                 + "original " + e.label + " and its "
                                 + "data are not touched.")
                         .setPositiveButton("Remove clone", (d, w) -> {
-                            String err = CloneApps.sendRemoveToAgent(
-                                    this, e.pkg, e.label, cloneLog);
+                            String err = CloneApps.spaceOwner(this)
+                                    == CloneApps.SpaceOwner
+                                            .NOVAPROFILES
+                                    ? CloneApps.sendRemoveToSelfAgent(
+                                            this, e.pkg, e.label,
+                                            cloneLog)
+                                    : CloneApps.sendRemoveToAgent(
+                                            this, e.pkg, e.label,
+                                            cloneLog);
                             clonedPkgs = null;
                             Toast.makeText(this, err == null
                                     ? "Confirm removal inside Clone "
@@ -2563,6 +2704,92 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    /** One-tap sequential update of every outdated same-profile
+     *  clone. Each install shows Android's Allow prompt; data and
+     *  account of each clone are preserved (same clone key). */
+    private void updateAllClones(
+            java.util.List<SameProfileClone.CloneUpdate> updates) {
+        if (!SameProfileClone.canInstall(this)) {
+            Toast.makeText(this,
+                    "Allow NovaProfiles to install apps, then tap "
+                            + "Update all clones again.",
+                    Toast.LENGTH_LONG).show();
+            SameProfileClone.openInstallSettings(this);
+            return;
+        }
+        setBusy("Updating clones…");
+        new Thread(() -> {
+            StringBuilder summary = new StringBuilder();
+            int done = 0;
+            for (SameProfileClone.CloneUpdate u : updates) {
+                final String label = u.label;
+                runOnUiThread(() -> {
+                    busyText = "Updating " + label + " clone… "
+                            + "approve Install when asked";
+                    if (page == PAGE_CLONE) showPage(PAGE_CLONE);
+                });
+                cloneLog.append("== Update clone ").append(u.clonePkg)
+                        .append(" (original v")
+                        .append(u.originalVersion)
+                        .append(" > clone v")
+                        .append(u.cloneVersion).append(") ==\n");
+                String err = null;
+                int status = -1;
+                try {
+                    java.util.List<java.io.File> apks =
+                            SameProfileClone.repackage(this,
+                                    u.originalPkg, u.label,
+                                    u.clonePkg, u.label + " 2",
+                                    cloneLog);
+                    SameProfileClone.armInstallLatch();
+                    err = SameProfileClone.install(this, apks,
+                            u.originalPkg, u.clonePkg, u.label,
+                            cloneLog);
+                    if (err == null) {
+                        status = SameProfileClone.awaitInstall(
+                                300_000);
+                    }
+                } catch (Exception ex) {
+                    cloneLog.append("Update failed: ").append(ex)
+                            .append("\n");
+                    err = ex.getMessage();
+                }
+                boolean ok = err == null && status
+                        == android.content.pm.PackageInstaller
+                                .STATUS_SUCCESS;
+                if (ok) done++;
+                String line = (ok ? "✓ " : "✗ ") + u.label
+                        + (ok ? " clone updated"
+                                : " clone update "
+                                        + (err != null ? err
+                                                : "status " + status));
+                summary.append(line).append("\n");
+                cloneLog.append(line).append("\n");
+                cloneResults.put(u.originalPkg, line);
+            }
+            final int fdone = done;
+            final String fsummary = summary.toString();
+            runOnUiThread(() -> {
+                busy = false;
+                clonedPkgs = null;
+                showPage(PAGE_CLONE);
+                new AlertDialog.Builder(this)
+                        .setTitle("Clone updates: " + fdone + "/"
+                                + updates.size() + " done")
+                        .setMessage(fsummary
+                                + "\nClone data and accounts were "
+                                + "kept. Exact stages are in the "
+                                + "Clone log.")
+                        .setPositiveButton("Copy Clone log",
+                                (d, w) -> copyText("Clone log",
+                                        cloneLog.toString(),
+                                        "Clone log copied"))
+                        .setNegativeButton("Close", null)
+                        .show();
+            });
+        }).start();
+    }
 
     private void sameProfileClone(Apps.Entry e) {
         int slot = SameProfileClone.nextSlot(this, e.pkg);
@@ -2650,25 +2877,51 @@ public class MainActivity extends Activity {
     }
 
     private void cloneApp(Apps.Entry e) {
-        if (!CloneApps.agentReady(this)) {
+        CloneApps.SpaceOwner owner = CloneApps.spaceOwner(this);
+        if (owner == CloneApps.SpaceOwner.NONE
+                || owner == CloneApps.SpaceOwner.UNKNOWN) {
+            CloneApps.CloneResult res = new CloneApps.CloneResult();
+            res.ok = false;
+            res.canTryDemo = true;
+            res.message = owner == CloneApps.SpaceOwner.NONE
+                    ? "Clone Space isn't set up yet. Tap Set up "
+                            + "Clone Space above — NovaProfiles "
+                            + "creates and owns it alone, no "
+                            + "NovaClone needed."
+                    : "The existing work profile isn't owned by "
+                            + "NovaProfiles, so Clone Space cloning "
+                            + "is unavailable. Same profile cloning "
+                            + "still works.";
+            cloneResults.put(e.pkg, "✗ " + res.message);
+            cloneResultDialog(e, res);
+            return;
+        }
+        if (owner == CloneApps.SpaceOwner.NOVACLONE
+                && !CloneApps.agentReady(this)) {
             int nv = CloneApps.novaCloneVersion(this);
             CloneApps.CloneResult res = new CloneApps.CloneResult();
             res.ok = false;
             res.canTryDemo = true;
             res.message = nv < 0
-                    ? "NovaClone (Clone Space owner) isn't installed. "
-                            + "Install NovaClone v0.2.0 first — its "
-                            + "agent inside Clone Space does the "
-                            + "cloning."
-                    : "NovaClone needs updating to v0.2.0 (clone "
-                            + "agent). Install it over the old one, "
-                            + "then tap Clone again.";
+                    ? "Clone Space is owned by NovaClone, which "
+                            + "isn't installed in Owner. Install "
+                            + "NovaClone v0.2.1 once, tap Take over "
+                            + "Clone Space, and NovaProfiles will "
+                            + "own it from then on."
+                    : "Update NovaClone to v0.2.1, then tap Take "
+                            + "over Clone Space so NovaProfiles "
+                            + "owns it alone.";
             cloneResults.put(e.pkg, "✗ " + res.message);
             cloneResultDialog(e, res);
             return;
         }
-        String err = CloneApps.sendCloneToAgent(this, e.pkg, e.label,
-                cloneLog);
+        boolean selfOwned = owner
+                == CloneApps.SpaceOwner.NOVAPROFILES;
+        String err = selfOwned
+                ? CloneApps.sendCloneToSelfAgent(this, e.pkg,
+                        e.label, cloneLog)
+                : CloneApps.sendCloneToAgent(this, e.pkg, e.label,
+                        cloneLog);
         clonedPkgs = null;
         if (err == null) {
             cloneResults.put(e.pkg,
@@ -2676,13 +2929,22 @@ public class MainActivity extends Activity {
                             + "there if asked, then Open clone.");
             new AlertDialog.Builder(this)
                     .setTitle("Cloning " + e.label + "…")
-                    .setMessage("The NovaClone agent inside Clone "
-                            + "Space is installing the clone as "
-                            + "profile owner. First time it asks "
-                            + "consent — tap Always allow "
-                            + "NovaProfiles. If Android asks Allow, "
-                            + "tap it (one tap inside Clone Space). "
-                            + "Then come back and tap Open clone.")
+                    .setMessage(selfOwned
+                            ? "NovaProfiles inside Clone Space is "
+                                    + "installing the clone as "
+                                    + "profile owner. If Android "
+                                    + "asks Allow, tap it (one tap "
+                                    + "inside Clone Space). Then "
+                                    + "come back and tap Open clone."
+                            : "The NovaClone agent inside Clone "
+                                    + "Space is installing the clone "
+                                    + "as profile owner. First time "
+                                    + "it asks consent — tap Always "
+                                    + "allow NovaProfiles. If Android "
+                                    + "asks Allow, tap it. Tip: Take "
+                                    + "over Clone Space above and "
+                                    + "NovaClone won't be needed "
+                                    + "again.")
                     .setPositiveButton("Done", (d, w) ->
                             showPage(PAGE_CLONE))
                     .setNeutralButton("Copy Clone log", (d, w) ->
@@ -2830,7 +3092,7 @@ public class MainActivity extends Activity {
     }
 
     private void pageAbout() {
-        header("About", "NovaProfiles v0.8.0 — profiles, clone, lock, hide, guard.", false);
+        header("About", "NovaProfiles v0.9.0 — profiles, clone, lock, hide, guard.", false);
         LinearLayout card = addCard(20);
         card.addView(ui.text(this,
                 "Real phone profiles for Galaxy phones: tap a card, the "

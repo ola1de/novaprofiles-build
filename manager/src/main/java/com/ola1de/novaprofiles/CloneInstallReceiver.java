@@ -26,6 +26,7 @@ public class CloneInstallReceiver extends BroadcastReceiver {
             return;
         }
         SameProfileClone.cleanup(context);
+        SameProfileClone.onInstallResult(status);
         if (status == PackageInstaller.STATUS_SUCCESS) {
             Toast.makeText(context,
                     label + " clone installed in this profile 🎉",
