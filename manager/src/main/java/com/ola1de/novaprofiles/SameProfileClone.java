@@ -140,8 +140,8 @@ final class SameProfileClone {
                         + "fine, some check the package name.");
                 score = Math.max(score, 1);
             }
-            if (ai.sharedUserId != null) {
-                s.notes.add("sharedUserId (" + ai.sharedUserId
+            if (pi.sharedUserId != null) {
+                s.notes.add("sharedUserId (" + pi.sharedUserId
                         + ") — clone drops it and may break.");
                 score = Math.max(score, 1);
             }
