@@ -95,6 +95,8 @@ public class MainActivity extends Activity {
     // App Guard state.
     private List<AppGuard.GuardApp> guardApps;
     private boolean guardScanning;
+    private LockDoctor.Report doctorReport;
+    private boolean doctorRunning;
     private final StringBuilder guardLog = new StringBuilder();
 
     // Lock/Hide/Clone state.
@@ -1669,6 +1671,81 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
         }
 
+        // Installment Lock Doctor (any brand/model).
+        LinearLayout doctor = addCard(16);
+        doctor.addView(ui.text(this, "Installment Lock Doctor",
+                17, ui.ink, true));
+        doctor.addView(ui.text(this,
+                "Phone fully paid but still locking (calls/messages "
+                        + "blocked, few minutes' use)? Diagnose "
+                        + "Knox Guard, device-owner and financing "
+                        + "locks on any brand — Samsung, Tecno/"
+                        + "Infinix/itel, Xiaomi, Oppo/Vivo, Pixel, "
+                        + "Nokia and providers like PayJoy, M-KOPA, "
+                        + "Watu, EasyBuy, CDcare, CredPal. "
+                        + "Diagnosis + legitimate release routes "
+                        + "only; no bypass.",
+                13, ui.muted, false), Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+        TextView runDoctor = ui.pill(this, doctorRunning
+                ? "Diagnosing…" : "Run Lock Doctor", true);
+        runDoctor.setOnClickListener(v -> {
+            if (!doctorRunning) ensureShizuku(this::runLockDoctor);
+        });
+        doctor.addView(runDoctor, Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+        if (doctorReport != null) {
+            doctor.addView(ui.text(this, doctorReport.verdict, 15,
+                    ui.ink, true), Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
+            doctor.addView(ui.text(this, doctorReport.guidance, 13,
+                    ui.muted, false), Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+            for (LockDoctor.Finding f : doctorReport.findings) {
+                doctor.addView(ui.text(this,
+                        "• " + f.label + " (" + f.pkg + ")"
+                                + (f.provider != null
+                                        ? " — " + f.provider : "")
+                                + (f.deviceOwner
+                                        ? " · DEVICE OWNER" : "")
+                                + (f.deviceAdmin
+                                        ? " · device admin" : "")
+                                + (f.hidden ? " · hidden" : ""),
+                        12, ui.muted, false), Ui.lp(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 6,
+                        this));
+            }
+            TextView copyReport = ui.pill(this,
+                    "Copy doctor report", false);
+            copyReport.setOnClickListener(v -> copyText(
+                    "Lock Doctor report", doctorReport.text,
+                    "Report copied — take it with proof of full "
+                            + "payment"));
+            doctor.addView(copyReport, Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+            TextView adminSettings = ui.pill(this,
+                    "Open Device admin settings", false);
+            adminSettings.setOnClickListener(v -> {
+                try {
+                    startActivity(new Intent(
+                            "android.settings.DEVICE_ADMIN_SETTINGS"));
+                } catch (Exception e) {
+                    Toast.makeText(this,
+                            "Search Settings for Device admin apps",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+            doctor.addView(adminSettings, Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        }
+
         if (guardApps != null) {
             if (guardApps.isEmpty()) {
                 LinearLayout card = addCard(16);
@@ -1711,6 +1788,22 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
             }
         }
+    }
+
+    private void runLockDoctor() {
+        doctorRunning = true;
+        showPage(PAGE_GUARD);
+        new Thread(() -> {
+            StringBuilder log = new StringBuilder();
+            LockDoctor.Report report =
+                    LockDoctor.diagnose(this, log);
+            runOnUiThread(() -> {
+                doctorRunning = false;
+                doctorReport = report;
+                guardLog.append(log);
+                if (page == PAGE_GUARD) showPage(PAGE_GUARD);
+            });
+        }).start();
     }
 
     private void scanGuard() {
