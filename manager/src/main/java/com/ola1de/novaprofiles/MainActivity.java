@@ -635,8 +635,67 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    /**
+     * Slim organised coffee strip for Profiles home (v0.7): cup +
+     * title on one line, three equal coin chips below. Tap a chip
+     * copies that coin's address. The full card lives in About.
+     */
     private void coffeeFooter() {
-        coffeeCard(true);
+        LinearLayout card = addCard(20);
+        card.setPadding(Ui.dp(this, 16), Ui.dp(this, 14),
+                Ui.dp(this, 16), Ui.dp(this, 14));
+        LinearLayout head = Ui.row(this);
+        head.addView(new CoffeeTipView(this, CoffeeTipView.CUP),
+                new LinearLayout.LayoutParams(Ui.dp(this, 40),
+                        Ui.dp(this, 40)));
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(Ui.dp(this, 12), 0, 0, 0);
+        titles.addView(ui.text(this, "Buy me a coffee", 16, ui.ink,
+                true));
+        titles.addView(ui.text(this, "Tap a coin to copy its address",
+                12, ui.muted, false));
+        head.addView(titles, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(head);
+        LinearLayout chips = Ui.row(this);
+        int[] modes = {CoffeeTipView.BTC, CoffeeTipView.ETH,
+                CoffeeTipView.BNB};
+        String[] coins = {"BTC", "ETH", "BNB"};
+        for (int i = 0; i < coins.length; i++) {
+            final String coin = coins[i];
+            LinearLayout chip = Ui.row(this);
+            chip.setGravity(Gravity.CENTER);
+            chip.setBackground(ui.ripple(ui.chip, 999, this));
+            chip.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+                    Ui.dp(this, 8), Ui.dp(this, 6));
+            CoffeeTipView icon = new CoffeeTipView(this, modes[i]);
+            icon.setOnCoinTap(this::copyCoin);
+            chip.addView(icon, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 30), Ui.dp(this, 30)));
+            TextView label = ui.text(this, coin, 14, ui.ink, true);
+            label.setPadding(Ui.dp(this, 6), 0, 0, 0);
+            chip.addView(label);
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            chip.setContentDescription("Copy " + coin + " address");
+            Ui.pressScale(chip);
+            chip.setOnClickListener(v -> {
+                icon.burst();
+                copyCoin(coin);
+            });
+            chip.setOnLongClickListener(v -> {
+                icon.burst();
+                copyCoin(coin);
+                return true;
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, Ui.dp(this, 48), 1f);
+            if (i > 0) lp.leftMargin = Ui.dp(this, 10);
+            chips.addView(chip, lp);
+        }
+        card.addView(chips, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12, this));
     }
 
     /** Organised coffee card: cup + title, one neat row per coin. */
@@ -665,6 +724,7 @@ public class MainActivity extends Activity {
             String address, boolean compact) {
         LinearLayout row = Ui.row(this);
         row.setBackground(ui.ripple(ui.chip, 18, this));
+        row.setMinimumHeight(Ui.dp(this, compact ? 56 : 64));
         row.setPadding(Ui.dp(this, 12), Ui.dp(this, 8),
                 Ui.dp(this, 12), Ui.dp(this, 8));
         row.setClickable(true);
