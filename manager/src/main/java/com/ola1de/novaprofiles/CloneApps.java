@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
@@ -22,7 +23,9 @@ import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
 
+import java.io.File;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -147,25 +150,240 @@ final class CloneApps {
         return out;
     }
 
-    /** Background thread. Returns null on success. */
+    static final class CloneResult {
+        boolean ok;
+        int userId = -1;
+        String route = "";
+        String message = "";
+        boolean canTryDemo;
+    }
+
+    private static void logCmd(StringBuilder log, String[] argv,
+                               ShellProbe.Result r) {
+        log.append("$");
+        for (String a : argv) log.append(' ').append(a);
+        log.append("\n[exit ").append(r.exitCode).append("] ")
+                .append((r.stdout + r.stderr).trim()).append('\n');
+        if (!r.error.isEmpty()) {
+            log.append("[error] ").append(r.error).append('\n');
+        }
+        if (r.timedOut) log.append("[timed out]\n");
+    }
+
+    private static ShellProbe.Result run(String label, long timeout,
+                                         StringBuilder log,
+                                         String... argv) {
+        ShellProbe.Result r = ShellProbe.runCommand(label, timeout, argv);
+        logCmd(log, argv, r);
+        return r;
+    }
+
+    /** Is pkg installed for userId (shell-verified)? */
+    static boolean installedFor(int userId, String pkg,
+                                StringBuilder log) {
+        ShellProbe.Result r = run("pm list packages verify", 30_000, log,
+                "pm", "list", "packages", "--user",
+                String.valueOf(userId), pkg);
+        for (String line : r.stdout.split("\n")) {
+            if (line.trim().equals("package:" + pkg)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Force-clone pipeline (v0.7). Routes in order, each logged with
+     * exact shell errors, stop at first verified success:
+     *  1. pm install-existing --user <space> <pkg>
+     *  2. session install of the real base + split APKs extracted
+     *     from ApplicationInfo (install-create/write/commit for the
+     *     target user; session abandoned on failure). Installer is
+     *     NovaProfiles itself — honest, no Play-store impersonation,
+     *     no Play Integrity / root-detection / banking bypass.
+     * Verification: package must list for the target user.
+     * Background thread.
+     */
+    static CloneResult forceClone(Context ctx, int spaceId, String pkg,
+                                  StringBuilder log) {
+        CloneResult res = new CloneResult();
+        res.userId = spaceId;
+        if (AppGuard.isProtected(pkg)) {
+            res.message = "Protected core app — never cloned.";
+            return res;
+        }
+        if (!PKG_OK.matcher(pkg).matches()) {
+            res.message = "Bad package name.";
+            return res;
+        }
+        if (spaceId <= 0) {
+            res.message = "Clone Space not found yet.";
+            return res;
+        }
+        log.append("== Force clone ").append(pkg)
+                .append(" into user ").append(spaceId).append(" ==\n");
+
+        // Route 1: install-existing.
+        ShellProbe.Result r1 = run("pm install-existing clone", 60_000,
+                log, "pm", "install-existing", "--user",
+                String.valueOf(spaceId), pkg);
+        if (r1.ok() && installedFor(spaceId, pkg, log)) {
+            res.ok = true;
+            res.route = "install-existing";
+            res.message = "Cloned into Clone Space.";
+            return res;
+        }
+        log.append("Route 1 (install-existing) refused — trying "
+                + "session install of base + splits.\n");
+
+        // Route 2: session install base + splits.
+        List<String> apks = apkPaths(ctx, pkg, log);
+        if (apks.isEmpty()) {
+            res.message = "Android refused to clone this app and its "
+                    + "APK files could not be read. Copy the Clone log "
+                    + "and send it — it names the exact refusal.";
+            res.canTryDemo = true;
+            return res;
+        }
+        String session = null;
+        try {
+            ShellProbe.Result rc = run("pm install-create", 60_000, log,
+                    "pm", "install-create", "--user",
+                    String.valueOf(spaceId), "-r", "-g",
+                    "-i", ctx.getPackageName());
+            Matcher m = Pattern.compile("\\[(\\d+)\\]")
+                    .matcher(rc.stdout + rc.stderr);
+            if (rc.ok() && m.find()) session = m.group(1);
+            if (session == null) {
+                res.message = "Android refused to start a clone "
+                        + "install session for this app. Exact error "
+                        + "is in the Clone log.";
+                res.canTryDemo = true;
+                return res;
+            }
+            int idx = 0;
+            for (String path : apks) {
+                File f = new File(path);
+                String splitName = idx == 0 ? "base.apk"
+                        : f.getName();
+                ShellProbe.Result rw = run("pm install-write",
+                        180_000, log,
+                        "pm", "install-write", "-S",
+                        String.valueOf(f.length()), session,
+                        splitName, path);
+                if (!rw.ok()) {
+                    res.message = "Clone install was refused while "
+                            + "writing " + splitName
+                            + ". Exact error is in the Clone log.";
+                    res.canTryDemo = true;
+                    return res;
+                }
+                idx++;
+            }
+            ShellProbe.Result rcommit = run("pm install-commit",
+                    180_000, log, "pm", "install-commit", session);
+            session = null; // commit consumes the session either way
+            if (rcommit.ok() && installedFor(spaceId, pkg, log)) {
+                res.ok = true;
+                res.route = "session install (base + splits)";
+                res.message = "Cloned into Clone Space "
+                        + "(forced session install).";
+                return res;
+            }
+            res.message = "Android refused the clone at commit: "
+                    + firstLine((rcommit.stdout + rcommit.stderr)
+                            .trim())
+                    + " — full error in the Clone log.";
+            res.canTryDemo = true;
+            return res;
+        } finally {
+            if (session != null) {
+                run("pm install-abandon", 30_000, log,
+                        "pm", "install-abandon", session);
+            }
+        }
+    }
+
+    /** Base + split APK paths from ApplicationInfo, logged. */
+    private static List<String> apkPaths(Context ctx, String pkg,
+                                         StringBuilder log) {
+        List<String> out = new ArrayList<>();
+        try {
+            ApplicationInfo ai = ctx.getPackageManager()
+                    .getApplicationInfo(pkg, 0);
+            if (ai.sourceDir != null) out.add(ai.sourceDir);
+            if (ai.splitSourceDirs != null) {
+                for (String s : ai.splitSourceDirs) {
+                    if (s != null) out.add(s);
+                }
+            }
+            log.append("APK files: ").append(out.size())
+                    .append(" (base + ")
+                    .append(Math.max(0, out.size() - 1))
+                    .append(" splits)\n");
+            for (String path : out) {
+                File f = new File(path);
+                log.append("  ").append(path).append(" (")
+                        .append(f.length()).append(" bytes, readable=")
+                        .append(f.canRead()).append(")\n");
+            }
+        } catch (Exception e) {
+            log.append("Could not read APK paths: ")
+                    .append(e.getMessage()).append('\n');
+        }
+        return out;
+    }
+
+    /**
+     * Route 3: alternate clone space — a demo profile (full user).
+     * The clone opens after switching into that profile; it cannot
+     * open from Owner like a Clone Space clone. Labelled honestly.
+     * Background thread.
+     */
+    static CloneResult cloneIntoDemo(Context ctx, int demoId,
+                                     String demoName, String pkg,
+                                     StringBuilder log) {
+        log.append("== Alternate space: demo profile ")
+                .append(demoName).append(" (user ").append(demoId)
+                .append(") ==\n");
+        CloneResult res = forceClone(ctx, demoId, pkg, log);
+        if (res.ok) {
+            res.message = "Cloned into " + demoName
+                    + ". Switch into " + demoName
+                    + " to open it — demo-profile clones can't open "
+                    + "from Owner.";
+            rememberDemoClone(ctx, pkg, demoId);
+        }
+        return res;
+    }
+
+    static void rememberDemoClone(Context c, String pkg, int userId) {
+        Set<String> set = new HashSet<>(
+                prefs(c).getStringSet("demo_clones", new HashSet<>()));
+        set.add(pkg + "|" + userId);
+        prefs(c).edit().putStringSet("demo_clones", set).apply();
+    }
+
+    static Set<String> demoClones(Context c) {
+        return new HashSet<>(
+                prefs(c).getStringSet("demo_clones", new HashSet<>()));
+    }
+
+    static void forgetDemoClone(Context c, String pkg, int userId) {
+        Set<String> set = demoClones(c);
+        set.remove(pkg + "|" + userId);
+        prefs(c).edit().putStringSet("demo_clones", set).apply();
+    }
+
+    private static String firstLine(String s) {
+        if (s == null || s.isEmpty()) return "refused";
+        String line = s.split("\n")[0].trim();
+        return line.length() > 180 ? line.substring(0, 180) : line;
+    }
+
+    /** Background thread. Returns null on success. (Legacy wrapper.) */
     static String clone(Context ctx, int spaceId, String pkg,
                         StringBuilder log) {
-        if (AppGuard.isProtected(pkg)) {
-            return "Protected core app — never cloned.";
-        }
-        if (!PKG_OK.matcher(pkg).matches()) return "Bad package name.";
-        if (spaceId <= 0) return "Clone Space not found yet.";
-        ShellProbe.Result r = ShellProbe.runCommand(
-                "pm install-existing clone", 60_000,
-                "pm", "install-existing", "--user",
-                String.valueOf(spaceId), pkg);
-        log.append("$ pm install-existing --user ").append(spaceId)
-                .append(' ').append(pkg).append("\n[exit ")
-                .append(r.exitCode).append("] ")
-                .append((r.stdout + r.stderr).trim()).append('\n');
-        if (r.ok()) return null;
-        return "Android refused to clone this app. Some finance, "
-                + "device-admin and split-APK apps block second spaces.";
+        CloneResult r = forceClone(ctx, spaceId, pkg, log);
+        return r.ok ? null : r.message;
     }
 
     /** Background thread. Clone data is deleted; original untouched. */

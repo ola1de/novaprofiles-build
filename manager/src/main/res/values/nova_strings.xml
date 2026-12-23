@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tile_label">Switch profile</string>
+    <string name="nova_lock_accessibility_label">NovaProfiles App Lock</string>
+    <string name="nova_lock_accessibility_description">Watches which app comes to the front so locked apps show the NovaProfiles lock screen instantly. It reads only the foreground app name, never screen content.</string>
 </resources>

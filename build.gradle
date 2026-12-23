@@ -31,6 +31,6 @@ subprojects { subproject ->
 // to install beside external Shizuku (duplicate permission definitions);
 // all defined permissions renamed to com.ola1de.novaprofiles.permission.*.
 ext {
-    versionCode = 8
-    versionName = "0.6.2"
+    versionCode = 9
+    versionName = "0.7.0"
 }

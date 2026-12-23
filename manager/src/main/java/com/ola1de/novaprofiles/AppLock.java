@@ -34,6 +34,8 @@ final class AppLock {
     private static final String PREFS = "applock";
     static final Map<String, Long> unlockedAt = new HashMap<>();
     static volatile String lastForeground = "";
+    /** Package whose lock gate is currently on screen, if any. */
+    static volatile String gateOpenFor = "";
 
     private AppLock() {
     }
@@ -118,27 +120,83 @@ final class AppLock {
         return out;
     }
 
+    /** When each unlocked app was left (for 1-minute relock). */
+    static final Map<String, Long> leftAt = new HashMap<>();
+
     static boolean needsUnlock(Context c, String pkg) {
         if (!isLocked(c, pkg)) return false;
-        Long at = unlockedAt.get(pkg);
-        if (at == null) return true;
+        if (!unlockedAt.containsKey(pkg)) return true;
         switch (relockMode(c)) {
-            case RELOCK_1MIN:
-                return System.currentTimeMillis() - at > 60_000;
+            case RELOCK_1MIN: {
+                Long left = leftAt.get(pkg);
+                return left != null
+                        && System.currentTimeMillis() - left > 60_000;
+            }
             case RELOCK_SCREEN_OFF:
                 return false; // cleared by screen-off receiver
-            default: // immediate: only while it stayed foreground
-                return !pkg.equals(lastForeground);
+            default: // immediate: session ends when app is left,
+                     // handled in onForeground
+                return false;
+        }
+    }
+
+    /**
+     * Central foreground tracker shared by the accessibility watcher
+     * (primary) and the Usage Access poll (fallback). Leaving an
+     * unlocked app ends its session per the relock mode. System UI,
+     * launchers' transient surfaces and our own gate do not count as
+     * leaving; going Home does (launcher package differs).
+     */
+    static void onForeground(Context c, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return;
+        if (pkg.equals("com.android.systemui")) return;
+        // The lock gate itself (our package) is not "leaving" the
+        // locked app — otherwise unlock would relock instantly.
+        if (pkg.equals(c.getPackageName()) && !gateOpenFor.isEmpty()) {
+            return;
+        }
+        String prev = lastForeground;
+        if (pkg.equals(prev)) return;
+        lastForeground = pkg;
+        if (prev == null || prev.isEmpty() || prev.equals(pkg)) return;
+        if (!unlockedAt.containsKey(prev)) return;
+        switch (relockMode(c)) {
+            case RELOCK_1MIN:
+                leftAt.put(prev, System.currentTimeMillis());
+                break;
+            case RELOCK_SCREEN_OFF:
+                break;
+            default:
+                unlockedAt.remove(prev);
+                leftAt.remove(prev);
+                break;
         }
     }
 
     static void markUnlocked(String pkg) {
         unlockedAt.put(pkg, System.currentTimeMillis());
+        leftAt.remove(pkg);
         lastForeground = pkg;
     }
 
     static void relockAll() {
         unlockedAt.clear();
+        leftAt.clear();
+    }
+
+    static boolean hasAccessibility(Context c) {
+        return LockAccessibilityService.isEnabled();
+    }
+
+    static void openAccessibilitySettings(Context c) {
+        Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            c.startActivity(i);
+        } catch (Exception e) {
+            c.startActivity(new Intent(Settings.ACTION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        }
     }
 
     // ---------- system permission helpers ----------

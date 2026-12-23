@@ -45,7 +45,7 @@ public class LockService extends Service {
                 checkForeground();
             } catch (Exception ignored) {
             }
-            handler.postDelayed(this, 700);
+            handler.postDelayed(this, 500);
         }
     };
 
@@ -126,18 +126,12 @@ public class LockService extends Service {
             }
         }
         if (fg == null) return;
-        if (!fg.equals(getPackageName())) {
-            if (!fg.equals(AppLock.lastForeground)
-                    && AppLock.relockMode(this)
-                            == AppLock.RELOCK_IMMEDIATE) {
-                // Left the unlocked app: it relocks next time.
-                if (!fg.equals(gateShowingFor)) {
-                    AppLock.unlockedAt.remove(AppLock.lastForeground);
-                }
-            }
-            AppLock.lastForeground = fg;
+        // Accessibility watcher is primary; this poll is the fallback
+        // and shares the same session/relock logic.
+        if (!fg.equals(getPackageName())
+                || AppLock.isLocked(this, getPackageName())) {
+            AppLock.onForeground(this, fg);
         }
-        if (fg.equals(getPackageName())) return;
         if (AppLock.needsUnlock(this, fg)
                 && !fg.equals(gateShowingFor)) {
             gateShowingFor = fg;

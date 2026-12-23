@@ -55,7 +55,63 @@ final class HideApps {
         prefs(c).edit().putStringSet("hidden", set).apply();
     }
 
-    /** Background thread. Returns null on success, else plain reason. */
+    private static void logCmd(StringBuilder log, String[] argv,
+                               ShellProbe.Result r) {
+        log.append("$");
+        for (String a : argv) log.append(' ').append(a);
+        log.append("\n[exit ").append(r.exitCode).append("] ")
+                .append((r.stdout + r.stderr).trim()).append('\n');
+        if (!r.error.isEmpty()) {
+            log.append("[error] ").append(r.error).append('\n');
+        }
+    }
+
+    private static ShellProbe.Result run(String label,
+                                         StringBuilder log,
+                                         String... argv) {
+        ShellProbe.Result r =
+                ShellProbe.runCommand(label, 30_000, argv);
+        logCmd(log, argv, r);
+        return r;
+    }
+
+    /**
+     * Read back the real state: dumpsys package per-user hidden flag
+     * and the disabled-packages list. Returns "hidden", "disabled",
+     * "visible" or "unknown". Background thread.
+     */
+    static String stateOf(int userId, String pkg, StringBuilder log) {
+        ShellProbe.Result d = run("dumpsys package verify", log,
+                "dumpsys", "package", pkg);
+        // Per-user block: "User <id>: ... hidden=true/false ..."
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "User " + userId + ":.*?hidden=(true|false)",
+                java.util.regex.Pattern.DOTALL)
+                .matcher(d.stdout);
+        boolean hidden = false;
+        boolean sawUser = false;
+        if (m.find()) {
+            sawUser = true;
+            hidden = "true".equals(m.group(1));
+        }
+        log.append("verify: user ").append(userId)
+                .append(" hidden=").append(sawUser ? hidden : "?")
+                .append('\n');
+        if (hidden) return "hidden";
+        ShellProbe.Result dis = run("pm list disabled verify", log,
+                "pm", "list", "packages", "-d", "--user",
+                String.valueOf(userId), pkg);
+        for (String line : dis.stdout.split("\n")) {
+            if (line.trim().equals("package:" + pkg)) {
+                log.append("verify: disabled for user ")
+                        .append(userId).append('\n');
+                return "disabled";
+            }
+        }
+        return sawUser ? "visible" : "unknown";
+    }
+
+    /** Background thread. Returns null on verified success. */
     static String hide(Context ctx, String pkg, String label,
                        StringBuilder log) {
         if (AppGuard.isProtected(pkg)) {
@@ -63,51 +119,56 @@ final class HideApps {
         }
         if (!PKG_OK.matcher(pkg).matches()) return "Bad package name.";
         int me = ProfileSwitcher.currentUserId();
-        ShellProbe.Result r = ShellProbe.runCommand("pm hide", 30_000,
+        log.append("== Hide ").append(pkg).append(" (user ")
+                .append(me).append(") ==\n");
+        ShellProbe.Result r = run("pm hide", log,
                 "pm", "hide", "--user", String.valueOf(me), pkg);
-        log.append("$ pm hide --user ").append(me).append(' ').append(pkg)
-                .append("\n[exit ").append(r.exitCode).append("] ")
-                .append((r.stdout + r.stderr).trim()).append('\n');
-        if (r.ok() && r.stdout.toLowerCase(java.util.Locale.US)
-                .contains("hidden")) {
+        String state = stateOf(me, pkg, log);
+        if ("hidden".equals(state)) {
             remember(ctx, pkg, label, "hide");
             return null;
         }
-        ShellProbe.Result d = ShellProbe.runCommand("pm disable-user",
-                30_000, "pm", "disable-user", "--user",
+        log.append("pm hide did not verify (state=").append(state)
+                .append(") — trying disable-user.\n");
+        ShellProbe.Result d = run("pm disable-user", log,
+                "pm", "disable-user", "--user",
                 String.valueOf(me), pkg);
-        log.append("$ pm disable-user --user ").append(me).append(' ')
-                .append(pkg).append("\n[exit ").append(d.exitCode)
-                .append("] ").append((d.stdout + d.stderr).trim())
-                .append('\n');
-        if (d.ok()) {
+        state = stateOf(me, pkg, log);
+        if ("disabled".equals(state) || "hidden".equals(state)) {
             remember(ctx, pkg, label, "disable");
             return null;
         }
         return "Android refused to hide " + label + ": "
-                + firstLine((d.stdout + d.stderr).trim());
+                + firstLine((d.stdout + d.stderr).trim())
+                + " — exact errors in the Hide log (Copy Hide log).";
     }
 
-    /** Background thread. Returns null on success. */
+    /** Background thread. Returns null on verified success. */
     static String unhide(Context ctx, String pkg, String method,
                          StringBuilder log) {
         int me = ProfileSwitcher.currentUserId();
-        ShellProbe.Result r = ShellProbe.runCommand("pm unhide", 30_000,
+        log.append("== Unhide ").append(pkg).append(" (user ")
+                .append(me).append(") ==\n");
+        run("pm unhide", log,
                 "pm", "unhide", "--user", String.valueOf(me), pkg);
-        log.append("$ pm unhide --user ").append(me).append(' ').append(pkg)
-                .append("\n[exit ").append(r.exitCode).append("] ")
-                .append((r.stdout + r.stderr).trim()).append('\n');
-        ShellProbe.Result e = ShellProbe.runCommand("pm enable", 30_000,
+        run("pm enable", log,
                 "pm", "enable", "--user", String.valueOf(me), pkg);
-        log.append("$ pm enable --user ").append(me).append(' ').append(pkg)
-                .append("\n[exit ").append(e.exitCode).append("] ")
-                .append((e.stdout + e.stderr).trim()).append('\n');
-        if (r.ok() || e.ok()) {
+        String state = stateOf(me, pkg, log);
+        if ("visible".equals(state)) {
             forget(ctx, pkg);
             return null;
         }
-        return "Couldn't unhide " + pkg + ": "
-                + firstLine((e.stdout + e.stderr).trim());
+        return "Couldn't unhide " + pkg + " (state=" + state
+                + ") — exact errors in the Hide log.";
+    }
+
+    /** Restart the One UI launcher so hidden icons vanish at once. */
+    static String refreshLauncher(StringBuilder log) {
+        ShellProbe.Result r = run("refresh launcher", log,
+                "am", "force-stop", "com.sec.android.app.launcher");
+        return r.ok() ? null
+                : "Launcher refresh refused: "
+                        + firstLine((r.stdout + r.stderr).trim());
     }
 
     private static String firstLine(String s) {
