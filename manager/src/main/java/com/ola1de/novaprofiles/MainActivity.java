@@ -61,6 +61,7 @@ public class MainActivity extends Activity {
     private static final int PAGE_LOCK = 7;
     private static final int PAGE_HIDE = 8;
     private static final int PAGE_CLONE = 9;
+    private static final int PAGE_REMOVE = 10;
 
     private static final String ETH_BNB =
             "0x158Fe4B4e1d0F456586fcFE4D2F1a7e64aF50185";
@@ -98,6 +99,13 @@ public class MainActivity extends Activity {
     private LockDoctor.Report doctorReport;
     private boolean doctorRunning;
     private final StringBuilder guardLog = new StringBuilder();
+
+    // Remove Apps state (v0.9.2).
+    private List<AppGuard.GuardApp> removeApps;
+    private boolean removeScanning;
+    private boolean removeLoadFailed;
+    private int removeFilter;   // 0 all, 1 my apps, 2 system
+    private final StringBuilder removeLog = new StringBuilder();
 
     // Lock/Hide/Clone state.
     private java.util.List<Apps.Entry> pickerApps;
@@ -279,7 +287,7 @@ public class MainActivity extends Activity {
             showPage(page);
         } else if (page == PAGE_HOME) {
             super.onBackPressed();
-        } else if (isTabPage(page)) {
+        } else if (page == PAGE_REMOVE || isTabPage(page)) {
             showPage(PAGE_HOME);
         } else {
             showPage(PAGE_MORE);
@@ -304,7 +312,8 @@ public class MainActivity extends Activity {
         };
         String[] labels = {"Profiles", "Clone", "Lock", "Hide",
                 "Guard", "More"};
-        int selected = isTabPage(page) ? page : PAGE_MORE;
+        int selected = page == PAGE_REMOVE ? PAGE_GUARD
+                : isTabPage(page) ? page : PAGE_MORE;
         for (int i = 0; i < tabs.length; i++) {
             final int target = tabs[i][0];
             boolean sel = target == selected;
@@ -392,6 +401,7 @@ public class MainActivity extends Activity {
             case PAGE_LOCK: pageLock(); break;
             case PAGE_HIDE: pageHide(); break;
             case PAGE_CLONE: pageClone(); break;
+            case PAGE_REMOVE: pageRemove(); break;
             default: pageHome(); break;
         }
         for (int i = 0; i < content.getChildCount(); i++) {
@@ -410,6 +420,7 @@ public class MainActivity extends Activity {
             case PAGE_LOCK: return "App Lock";
             case PAGE_HIDE: return "Hide Apps";
             case PAGE_GUARD: return "App Guard";
+            case PAGE_REMOVE: return "Remove Apps";
             case PAGE_MORE: return "More";
             case PAGE_CREATE: return "Create profile";
             case PAGE_PROBE: return "Probe & diagnostics";
@@ -678,6 +689,8 @@ public class MainActivity extends Activity {
         Object[][] items = {
                 {R.drawable.ic_tab_clone, "Clone Apps",
                         "Second copies, instant", PAGE_CLONE},
+                {R.drawable.ic_trash, "Remove Apps",
+                        "Any app, one tap", PAGE_REMOVE},
                 {R.drawable.ic_tab_lock, "App Lock",
                         "Fingerprint / PIN gate", PAGE_LOCK},
                 {R.drawable.ic_tab_hide, "Hide Apps",
@@ -1819,6 +1832,21 @@ public class MainActivity extends Activity {
                 "Hidden admin apps that won't uninstall — find and "
                         + "remove them.", false);
         engineBanner();
+        LinearLayout removeEntry = addCard(14);
+        removeEntry.addView(ui.text(this, "Remove Apps", 17,
+                ui.ink, true));
+        removeEntry.addView(ui.text(this,
+                "Every installed app in this profile — my apps and "
+                        + "system apps — each with its own Remove "
+                        + "button. No scan needed first.",
+                14, ui.muted, false), Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+        TextView openRemove = ui.pill(this, "Remove Apps", true);
+        openRemove.setOnClickListener(v -> showPage(PAGE_REMOVE));
+        removeEntry.addView(openRemove, Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
         LinearLayout intro = addCard(14);
         intro.addView(ui.text(this,
                 "Scans this profile for apps holding device-admin, "
@@ -2068,6 +2096,11 @@ public class MainActivity extends Activity {
     }
 
     private void confirmRemoveGuard(AppGuard.GuardApp g) {
+        confirmRemoveGuard(g, PAGE_GUARD, guardLog);
+    }
+
+    private void confirmRemoveGuard(AppGuard.GuardApp g,
+            int returnPage, StringBuilder log) {
         if (g.system) {
             // Typed confirm for system apps.
             LinearLayout box = new LinearLayout(this);
@@ -2090,7 +2123,7 @@ public class MainActivity extends Activity {
                     .setPositiveButton("Remove", (d, w) -> {
                         if ("REMOVE".equals(
                                 typed.getText().toString().trim())) {
-                            removeGuard(g);
+                            removeGuard(g, returnPage, log);
                         } else {
                             Toast.makeText(this,
                                     "Type REMOVE exactly to confirm.",
@@ -2104,34 +2137,45 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Remove " + g.label + "?")
                 .setMessage(g.label + " (" + g.pkg + ") will be "
-                        + "deactivated and uninstalled from this profile. "
-                        + "Its data goes with it.")
-                .setPositiveButton("Remove", (d, w) -> removeGuard(g))
+                        + (g.deviceAdmin
+                                ? "deactivated and uninstalled"
+                                : "uninstalled")
+                        + " from this profile. Its data goes with it.")
+                .setPositiveButton("Remove",
+                        (d, w) -> removeGuard(g, returnPage, log))
                 .setNegativeButton("Cancel", null)
                 .show();
     }
 
-    private void removeGuard(AppGuard.GuardApp g) {
+    private void removeGuard(AppGuard.GuardApp g,
+            int returnPage, StringBuilder log) {
         ensureShizuku(() -> {
             setBusy("Removing " + g.label + "…");
             new Thread(() -> {
-                String deactivate = AppGuard.tryDeactivateAdmin(g, guardLog);
-                AppGuard.stripAccessibility(g, guardLog);
-                AppGuard.forceStop(g, guardLog);
+                String deactivate = AppGuard.tryDeactivateAdmin(g, log);
+                AppGuard.stripAccessibility(g, log);
+                AppGuard.forceStop(g, log);
                 String err = null;
                 if ("non-test".equals(deactivate)) {
                     err = "non-test";
                 } else {
-                    err = AppGuard.uninstall(this, g, guardLog);
+                    err = AppGuard.uninstall(this, g, log);
                 }
                 final String result = err;
                 runOnUiThread(() -> {
                     busy = false;
-                    page = PAGE_GUARD;
+                    page = returnPage;
                     if (result == null) {
                         Toast.makeText(this, g.label + " removed 🎉",
                                 Toast.LENGTH_LONG).show();
-                        scanGuard();
+                        // Verified gone — drop it from every list.
+                        if (removeApps != null) {
+                            removeApps.removeIf(a -> a.pkg.equals(g.pkg));
+                        }
+                        guardApps = null;
+                        pickerApps = null;
+                        if (returnPage == PAGE_GUARD) scanGuard();
+                        else showPage(PAGE_REMOVE);
                     } else if ("non-test".equals(result)) {
                         // Android only lets the user deactivate a
                         // production admin. Guide them there.
@@ -2159,12 +2203,253 @@ public class MainActivity extends Activity {
                                 })
                                 .setNegativeButton("Later", null)
                                 .show();
-                        showPage(PAGE_GUARD);
+                        showPage(returnPage);
                     } else {
                         Toast.makeText(this, result,
                                 Toast.LENGTH_LONG).show();
-                        showPage(PAGE_GUARD);
+                        showPage(returnPage);
                     }
+                });
+            }).start();
+        });
+    }
+
+
+    // ---------- REMOVE APPS (v0.9.2: every app, visible Remove) ----------
+
+    private void pageRemove() {
+        header("Remove Apps",
+                "Every app in this profile, each with its own "
+                        + "Remove button.", false);
+        boolean engineReady = engineBanner();
+        LinearLayout intro = addCard(14);
+        intro.addView(ui.text(this,
+                "My apps uninstall completely (data goes with "
+                        + "them). System apps are removed for this "
+                        + "profile only and can be restored from "
+                        + "App Guard. Protected core apps are never "
+                        + "offered for removal.",
+                14, ui.muted, false));
+        TextView load = ui.pill(this, removeScanning
+                ? "Loading apps…"
+                : removeApps == null ? "Load all apps" : "Refresh list",
+                true);
+        load.setOnClickListener(v -> {
+            if (!removeScanning) ensureShizuku(this::loadRemoveApps);
+        });
+        intro.addView(load, Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+        if (removeLog.length() > 0) {
+            TextView copy = ui.pill(this, "Copy Remove Apps log", false);
+            copy.setOnClickListener(v -> copyText("Remove Apps log",
+                    removeLog.toString(), "Remove Apps log copied"));
+            intro.addView(copy, Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        }
+
+        // All / My apps / System filter chips.
+        LinearLayout chips = Ui.row(this);
+        String[] names = {"All", "My apps", "System"};
+        for (int i = 0; i < names.length; i++) {
+            final int f = i;
+            TextView chip = ui.pill(this, names[i], removeFilter == i);
+            chip.setOnClickListener(v -> {
+                removeFilter = f;
+                showPage(PAGE_REMOVE);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = Ui.dp(this, 10);
+            chips.addView(chip, lp);
+        }
+        content.addView(chips, Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));
+
+        searchField(PAGE_REMOVE, this::renderRemoveList);
+        if (engineReady && removeApps == null && !removeScanning
+                && !removeLoadFailed) {
+            loadRemoveApps();
+        } else {
+            renderRemoveList();
+        }
+    }
+
+    private void loadRemoveApps() {
+        if (removeScanning) return;
+        removeScanning = true;
+        removeLoadFailed = false;
+        if (page == PAGE_REMOVE) renderRemoveList();
+        new Thread(() -> {
+            StringBuilder log = new StringBuilder();
+            List<AppGuard.GuardApp> found = AppGuard.scanAll(this, log);
+            runOnUiThread(() -> {
+                removeScanning = false;
+                removeLog.append(log);
+                if (found == null) {
+                    removeLoadFailed = true;
+                    Toast.makeText(this,
+                            "Couldn't list apps — is the engine "
+                                    + "running? Copy the log below.",
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    removeApps = found;
+                }
+                if (page == PAGE_REMOVE) showPage(PAGE_REMOVE);
+            });
+        }).start();
+    }
+
+    private void renderRemoveList() {
+        if (page != PAGE_REMOVE || listContainer == null) return;
+        listContainer.removeAllViews();
+        if (removeApps == null) {
+            LinearLayout card = ui.card(this);
+            card.addView(ui.text(this, removeScanning
+                    ? "Loading every app in this profile…"
+                    : removeLoadFailed
+                            ? "Listing failed — tap Load all apps "
+                                    + "to retry, or copy the log."
+                            : "Tap Load all apps above.",
+                    14, ui.muted, false));
+            listContainer.addView(card, Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+            return;
+        }
+        String q = pickerQuery.trim().toLowerCase(java.util.Locale.US);
+        java.util.List<AppGuard.GuardApp> matching =
+                new java.util.ArrayList<>();
+        for (AppGuard.GuardApp g : removeApps) {
+            if (removeFilter == 1 && g.system) continue;
+            if (removeFilter == 2 && !g.system) continue;
+            if (!q.isEmpty()
+                    && !g.label.toLowerCase(java.util.Locale.US)
+                            .contains(q)
+                    && !g.pkg.toLowerCase(java.util.Locale.US)
+                            .contains(q)) {
+                continue;
+            }
+            matching.add(g);
+        }
+        LinearLayout count = ui.card(this);
+        count.addView(ui.text(this,
+                matching.size() + (matching.size() == 1
+                        ? " app" : " apps")
+                        + (removeFilter == 1 ? " · my apps"
+                                : removeFilter == 2 ? " · system"
+                                        : " · all"),
+                14, ui.ink, true));
+        listContainer.addView(count, Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        // Cap rendered rows so search stays responsive on phones with
+        // hundreds of packages; search/filter reveals the rest.
+        int cap = Math.min(matching.size(), 200);
+        for (int i = 0; i < cap; i++) removeRow(matching.get(i));
+        if (matching.size() > cap) {
+            LinearLayout more = ui.card(this);
+            more.addView(ui.text(this,
+                    "Showing first " + cap + " of " + matching.size()
+                            + " — search or use My apps / System "
+                            + "to find the rest.",
+                    13, ui.muted, false));
+            listContainer.addView(more, Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        }
+    }
+
+    private void removeRow(AppGuard.GuardApp g) {
+        LinearLayout card = ui.card(this);
+        listContainer.addView(card, Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10, this));
+        LinearLayout row = Ui.row(this);
+        if (g.icon != null) {
+            android.widget.ImageView iv =
+                    new android.widget.ImageView(this);
+            iv.setImageDrawable(g.icon);
+            row.addView(iv, new LinearLayout.LayoutParams(
+                    Ui.dp(this, 40), Ui.dp(this, 40)));
+        }
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0);
+        texts.addView(ui.text(this, g.label, 15, ui.ink, true));
+        texts.addView(ui.text(this, g.pkg, 11, ui.muted, false));
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        boolean owner = g.deviceOwner || g.profileOwner;
+        if (g.protectedCore) {
+            row.addView(ui.badge(this,
+                    "com.samsung.android.kgclient".equals(g.pkg)
+                            ? "Provider-only" : "Protected",
+                    ui.amber, ui.amberSoft));
+        } else if (owner) {
+            row.addView(ui.badge(this, "Provider-only",
+                    ui.amber, ui.amberSoft));
+        } else {
+            TextView remove = ui.pill(this, "Remove", true);
+            remove.setContentDescription("Remove " + g.label);
+            remove.setOnClickListener(v ->
+                    confirmRemoveGuard(g, PAGE_REMOVE, removeLog));
+            row.addView(remove);
+        }
+        card.addView(row);
+
+        StringBuilder badges = new StringBuilder();
+        badges.append(g.system ? "⚙ System app  " : "📱 My app  ");
+        if (g.deviceOwner) badges.append("👑 Device owner  ");
+        if (g.profileOwner) badges.append("👑 Profile owner  ");
+        if (g.deviceAdmin) badges.append("🛡 Device admin  ");
+        if (g.accessibility) badges.append("♿ Accessibility on  ");
+        if (g.hidden && g.hiddenKnown) badges.append("🙈 Hidden  ");
+        if (g.disabled) badges.append("⏸ Disabled  ");
+        LinearLayout second = Ui.row(this);
+        second.addView(ui.text(this, badges.toString().trim(), 12,
+                ui.muted, false), new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Softer alternative, same as App Guard offers — never for
+        // protected core apps.
+        if (!g.protectedCore && (g.system || owner || g.disabled)) {
+            TextView disable = ui.pill(this,
+                    g.disabled ? "Enable" : "Disable", false);
+            disable.setOnClickListener(v -> removeDisable(g));
+            second.addView(disable);
+        }
+        card.addView(second, Ui.lp(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 8, this));
+        if (owner && !g.protectedCore) {
+            card.addView(ui.text(this,
+                    "Owner app — only the provider / its own admin "
+                            + "removal flow can remove it. Disable "
+                            + "may still work.",
+                    12, ui.muted, false), Ui.lp(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
+        }
+    }
+
+    private void removeDisable(AppGuard.GuardApp g) {
+        ensureShizuku(() -> {
+            setBusy((g.disabled ? "Enabling " : "Disabling ")
+                    + g.label + "…");
+            new Thread(() -> {
+                String err = g.disabled
+                        ? AppGuard.enable(g.pkg, removeLog)
+                        : AppGuard.disable(g, removeLog);
+                runOnUiThread(() -> {
+                    busy = false;
+                    page = PAGE_REMOVE;
+                    if (err == null) g.disabled = !g.disabled;
+                    Toast.makeText(this, err == null
+                            ? g.label + (g.disabled
+                                    ? " disabled" : " enabled") : err,
+                            Toast.LENGTH_LONG).show();
+                    showPage(PAGE_REMOVE);
                 });
             }).start();
         });

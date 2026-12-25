@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.drawable.Drawable;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -55,6 +56,7 @@ final class AppGuard {
         boolean hidden;             // no launcher entry found
         boolean hiddenKnown;
         boolean protectedCore;
+        Drawable icon;
 
         int score() {
             int s = 0;
@@ -136,6 +138,21 @@ final class AppGuard {
      * accessibility, hidden user apps), or null on shell failure.
      */
     static List<GuardApp> scan(Context ctx, StringBuilder log) {
+        return scanInternal(ctx, log, false);
+    }
+
+    /**
+     * v0.9.2 Remove Apps: EVERY installed package for the current
+     * user (my apps first, then system, alphabetical), with the same
+     * admin/owner/accessibility/hidden/protected flags as the Guard
+     * scan so removal reuses the exact same logic and denylist.
+     */
+    static List<GuardApp> scanAll(Context ctx, StringBuilder log) {
+        return scanInternal(ctx, log, true);
+    }
+
+    private static List<GuardApp> scanInternal(Context ctx,
+            StringBuilder log, boolean all) {
         int me = ProfileSwitcher.currentUserId();
         ShellProbe.Result all = run("pm list packages",
                 "pm", "list", "packages", "--user", String.valueOf(me));
@@ -218,20 +235,35 @@ final class AppGuard {
             g.hidden = launcherKnown && !launcher.contains(pkg);
             g.protectedCore = isProtected(pkg);
             g.label = label(pm, pkg);
+            try {
+                g.icon = pm.getApplicationIcon(pkg);
+            } catch (Exception ignored) {
+                // Visibility-limited; row renders without an icon.
+            }
             boolean suspicious = g.deviceAdmin || g.deviceOwner
                     || g.profileOwner || g.accessibility
                     || (g.hidden && !g.system);
-            if (suspicious) out.add(g);
+            if (all || suspicious) out.add(g);
         }
-        Collections.sort(out, (a, b) -> {
-            int d = b.score() - a.score();
-            return d != 0 ? d : a.label.compareToIgnoreCase(b.label);
-        });
+        if (all) {
+            Collections.sort(out, (a, b) -> {
+                int d = (a.system ? 1 : 0) - (b.system ? 1 : 0);
+                return d != 0 ? d
+                        : a.label.compareToIgnoreCase(b.label);
+            });
+        } else {
+            Collections.sort(out, (a, b) -> {
+                int d = b.score() - a.score();
+                return d != 0 ? d
+                        : a.label.compareToIgnoreCase(b.label);
+            });
+        }
         log.append("Scanned user ").append(me).append(": ")
                 .append(installed.size()).append(" packages, ")
                 .append(admins.size()).append(" active admins, ")
                 .append(accessibility.size()).append(" accessibility, ")
-                .append(out.size()).append(" flagged.\n");
+                .append(out.size())
+                .append(all ? " listed.\n" : " flagged.\n");
         return out;
     }
 
