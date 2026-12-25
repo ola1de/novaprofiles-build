@@ -105,6 +105,7 @@ public class MainActivity extends Activity {
     private boolean removeScanning;
     private boolean removeLoadFailed;
     private int removeFilter;   // 0 all, 1 my apps, 2 system
+    private int removeOrigin = PAGE_HOME;  // back returns here
     private final StringBuilder removeLog = new StringBuilder();
 
     // Lock/Hide/Clone state.
@@ -171,6 +172,19 @@ public class MainActivity extends Activity {
         setContentView(root);
 
         ShizukuClient.addListener(shizukuListener);
+        // v0.9.2 Back fix: targetSdk 37 + enableOnBackInvokedCallback
+        // means the system Back button/gesture NO LONGER calls
+        // onBackPressed() on a plain Activity — without this
+        // registration Back bypassed every handler below and exited
+        // the app from any screen. Register the same handler for
+        // button and predictive-back gesture alike.
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher()
+                    .registerOnBackInvokedCallback(
+                            android.window.OnBackInvokedDispatcher
+                                    .PRIORITY_DEFAULT,
+                            this::handleBack);
+        }
         showPage(PAGE_HOME);
         refreshProfilesAsync();
         handleToggleIntent(getIntent());
@@ -279,15 +293,38 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // Pre-API-33 path; on 33+ the OnBackInvokedCallback above
+        // receives button + gesture instead. Same handler either way.
+        handleBack();
+    }
+
+    /**
+     * One Back press = one level out, never a silent swallow:
+     * busy/pairing screen -> escape it (pairing cancelled);
+     * active search -> clear it, stay on the page;
+     * Remove Apps -> back to where it was opened from
+     * (Profiles Tools or Guard); bottom tab -> Profiles;
+     * sub-page -> More; Profiles itself -> exit normally.
+     * Dialogs keep Android's default: Back dismisses the dialog.
+     */
+    private void handleBack() {
         if (busy) {
             // Back always escapes a busy/pairing screen (v0.6.2).
             if (busyCancellable) EngineSetup.cancel(this);
+            if (pairingWaiting) pairingWaiting = false;
             busy = false;
             busyCancellable = false;
             showPage(page);
+        } else if (!pickerQuery.isEmpty()
+                && (page == PAGE_CLONE || page == PAGE_LOCK
+                        || page == PAGE_HIDE || page == PAGE_REMOVE)) {
+            pickerQuery = "";
+            showPage(page);
         } else if (page == PAGE_HOME) {
-            super.onBackPressed();
-        } else if (page == PAGE_REMOVE || isTabPage(page)) {
+            finish();
+        } else if (page == PAGE_REMOVE) {
+            showPage(removeOrigin);
+        } else if (isTabPage(page)) {
             showPage(PAGE_HOME);
         } else {
             showPage(PAGE_MORE);
@@ -437,7 +474,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (!isTabPage(page)) {
             TextView back = ui.pill(this, "‹  Back", false);
-            back.setOnClickListener(v -> onBackPressed());
+            back.setOnClickListener(v -> handleBack());
             row.addView(back);
         }
         content.addView(row);
@@ -720,7 +757,12 @@ public class MainActivity extends Activity {
                         ui.muted, false));
                 tile.setClickable(true);
                 Ui.pressScale(tile);
-                tile.setOnClickListener(v -> showPage(target));
+                tile.setOnClickListener(v -> {
+                    if (target == PAGE_REMOVE) {
+                        removeOrigin = PAGE_HOME;
+                    }
+                    showPage(target);
+                });
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                 if (j > i) lp.leftMargin = Ui.dp(this, 12);
@@ -1843,7 +1885,10 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 6, this));
         TextView openRemove = ui.pill(this, "Remove Apps", true);
-        openRemove.setOnClickListener(v -> showPage(PAGE_REMOVE));
+        openRemove.setOnClickListener(v -> {
+            removeOrigin = PAGE_GUARD;
+            showPage(PAGE_REMOVE);
+        });
         removeEntry.addView(openRemove, Ui.lp(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 14, this));

@@ -86,8 +86,11 @@ public class CloneAgentActivity extends Activity {
                 .setMessage("NovaProfiles is installing the clone "
                         + "inside Clone Space as profile owner. If "
                         + "Android asks Allow, tap it — one tap, "
-                        + "here inside Clone Space.")
-                .setCancelable(false)
+                        + "here inside Clone Space. Back leaves "
+                        + "this screen; the clone may still finish "
+                        + "in the background.")
+                .setCancelable(true)
+                .setOnCancelListener(d -> finish())
                 .show();
         new Thread(() -> {
             final StringBuilder log = new StringBuilder();

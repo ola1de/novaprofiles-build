@@ -152,7 +152,7 @@ final class AppGuard {
     }
 
     private static List<GuardApp> scanInternal(Context ctx,
-            StringBuilder log, boolean all) {
+            StringBuilder log, boolean listAll) {
         int me = ProfileSwitcher.currentUserId();
         ShellProbe.Result all = run("pm list packages",
                 "pm", "list", "packages", "--user", String.valueOf(me));
@@ -243,9 +243,9 @@ final class AppGuard {
             boolean suspicious = g.deviceAdmin || g.deviceOwner
                     || g.profileOwner || g.accessibility
                     || (g.hidden && !g.system);
-            if (all || suspicious) out.add(g);
+            if (listAll || suspicious) out.add(g);
         }
-        if (all) {
+        if (listAll) {
             Collections.sort(out, (a, b) -> {
                 int d = (a.system ? 1 : 0) - (b.system ? 1 : 0);
                 return d != 0 ? d
@@ -263,7 +263,7 @@ final class AppGuard {
                 .append(admins.size()).append(" active admins, ")
                 .append(accessibility.size()).append(" accessibility, ")
                 .append(out.size())
-                .append(all ? " listed.\n" : " flagged.\n");
+                .append(listAll ? " listed.\n" : " flagged.\n");
         return out;
     }
 
